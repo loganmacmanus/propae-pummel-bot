@@ -18,16 +18,16 @@ from . import winapi
 @dataclass
 class HumanProfile:
     enabled: bool = True
-    flick_speed: tuple[float, float] = (5000.0, 8000.0)  # px/s for swings
-    flick_min: float = 0.022        # shortest swing move, seconds
+    flick_speed: tuple[float, float] = (7000.0, 11000.0)  # px/s for swings
+    flick_min: float = 0.012        # shortest swing move, seconds
     aim_jitter: float = 0.10        # aim spread, in hammer-ring radii
     settle: tuple[float, float] = (0.030, 0.055)   # pause on target before clicking
-    hold: tuple[float, float] = (0.016, 0.036)     # mouse button hold
-    gap: tuple[float, float] = (0.0, 0.03)         # extra pause after a swing
+    hold: tuple[float, float] = (0.012, 0.025)     # mouse button hold
+    gap: tuple[float, float] = (0.0, 0.0)          # extra pause after a swing
     skip_low: float = 0.04          # sometimes ignore a +100 like people do
-    break_every: tuple[int, int] = (4, 8)          # games between longer breaks
-    break_secs: tuple[float, float] = (15.0, 45.0)
-    between_games: tuple[float, float] = (1.8, 5.0)
+    break_every: tuple[int, int] = (6, 10)         # games between longer breaks
+    break_secs: tuple[float, float] = (6.0, 15.0)
+    between_games: tuple[float, float] = (0.4, 1.2)
 
 
 class Humanizer:
@@ -72,6 +72,29 @@ class Humanizer:
                 winapi.precise_sleep_until(t0 + dur * u)
         else:
             winapi.mouse_move(x, y)
+        return True
+
+    def flick_rel(self, dx: int, dy: int, should_stop=lambda: False) -> bool:
+        """Relative mouse movement of (dx, dy) units, spread over a short eased flick in
+        human mode (the game moves the hammer by raw mouse movement). The steps add up
+        to exactly (dx, dy)."""
+        dist = math.hypot(dx, dy)
+        if not self.p.enabled or dist < 6:
+            winapi.mouse_move_rel(dx, dy)
+            return True
+        dur = max(self.p.flick_min, dist / self.rng.uniform(*self.p.flick_speed))
+        steps = max(2, min(8, int(dur * 240)))
+        t0 = time.perf_counter()
+        sent_x = sent_y = 0
+        for i in range(1, steps + 1):
+            if should_stop():
+                return False
+            u = i / steps
+            e = u * u * (3 - 2 * u)
+            tx, ty = int(round(dx * e)), int(round(dy * e))
+            winapi.mouse_move_rel(tx - sent_x, ty - sent_y)
+            sent_x, sent_y = tx, ty
+            winapi.precise_sleep_until(t0 + dur * u)
         return True
 
     def settle(self) -> float:

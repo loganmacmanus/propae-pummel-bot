@@ -19,14 +19,12 @@ from pathlib import Path
 import cv2
 import numpy as np
 
-from propae_bot import aim
 from propae_bot import bot as botmod
 from propae_bot import config, vision, winapi
 
 LATENCY = 0.055
 CLIENT_H = 1017          # the live game area is 1920x1017; recordings have 63 extra rows
-K = (0.62, 0.66)         # test mapping (live measured: 0.647, 0.636)
-SHIFT = (18.0, -12.0)    # extra offset on top of the measured one, px
+K = (0.64, 0.70)         # ring px per relative mouse unit (live measured ~0.68, 0.66)
 
 
 def main(path, start=0, seconds=82.0):
@@ -48,10 +46,8 @@ def main(path, start=0, seconds=82.0):
     for f in frames[::30]:
         board = board or vision.find_board(f)
     rx = 0.10 * board.ax
-    # true mapping: measured centre offset, test slopes, plus SHIFT
-    r0x = board.cx + aim.CENTRE_OFFSET[0] * board.ax + SHIFT[0]
-    r0y = board.cy + aim.CENTRE_OFFSET[1] * board.ay + SHIFT[1]
-    CX, CY = r0x - K[0] * centre[0], r0y - K[1] * centre[1]
+    # the game's hidden hammer position: moved by relative mouse movement, kept on the floor
+    hammer = [board.cx + 40.0, board.cy + 60.0]
     playing = [vision.quit_visible(f) and vision.find_play_again(f) is None
                for f in frames[::10]]
     # draw our ring at the size the recording shows (so the big-hammer periods after a
@@ -61,9 +57,9 @@ def main(path, start=0, seconds=82.0):
         r_ = vision.find_ring(f, board)
         sizes.append(r_.rx if r_ is not None and r_.rx > 0.04 * board.ax
                      else (sizes[-1] if sizes else 0.10 * board.ax))
-    trail = [(0.0, *centre)]   # (time, x, y) of every mouse move
+    trail = [(0.0, hammer[0], hammer[1])]   # (time, x, y) of the hammer after each move
 
-    def mouse_at(lag):
+    def ring_pos(lag=LATENCY):
         t = time.perf_counter() - lag
         x, y = trail[0][1], trail[0][2]
         for tt, xx, yy in trail:
@@ -71,10 +67,6 @@ def main(path, start=0, seconds=82.0):
                 break
             x, y = xx, yy
         return x, y
-
-    def ring_pos(lag=LATENCY):
-        x, y = mouse_at(lag)
-        return K[0] * x + CX, K[1] * y + CY
 
     def idx():
         return min(len(frames) - 1, int((time.perf_counter() - t0[0]) * fps))
@@ -94,7 +86,16 @@ def main(path, start=0, seconds=82.0):
                         (40, 225, 40), 5)
         return np.concatenate([f, alpha[top:top + gh, left:left + gw]], 2)
 
-    def move(x, y):
+    def move(x, y):  # absolute moves: the cursor is locked, the hammer ignores them
+        pass
+
+    def move_rel(dx, dy):
+        x, y = hammer[0] + K[0] * dx, hammer[1] + K[1] * dy
+        n = board.norm(x, y)
+        if n > 0.97:  # the game stops the hammer at the rim
+            x = board.cx + (x - board.cx) * 0.97 / n
+            y = board.cy + (y - board.cy) * 0.97 / n
+        hammer[0], hammer[1] = x, y
         trail.append((time.perf_counter(), x, y))
         if len(trail) > 400:
             del trail[:200]
@@ -103,13 +104,27 @@ def main(path, start=0, seconds=82.0):
         if down:  # the slam lands where the game puts the ring for the current mouse
             clicks.append((idx(), *ring_pos(lag=0.0)))
 
+    class FakeGrabber:  # stands in for the half-size GDI grabber: one frame per "refresh"
+        def __init__(self, left, top, w, h, scale):
+            self.args = (left, top, w, h)
+            self.scale = scale
+
+        def grab(self):
+            time.sleep(1 / 75)
+            return grab(None, *self.args)[::self.scale, ::self.scale].copy()
+
+        def close(self):
+            pass
+
     config.DIR = Path(tempfile.mkdtemp(prefix='propae_dry_'))  # keep test logs out of APPDATA
     botmod.Bot._grab = grab
+    botmod.Bot._make_grabber = lambda self, l, t, w, h, s: FakeGrabber(l, t, w, h, s)
     winapi.find_roblox = lambda: 1
     winapi.client_rect = lambda hwnd: (0, 0, w, h)
     winapi.is_minimized = lambda hwnd: False
     winapi.is_foreground = lambda hwnd: True
     winapi.mouse_move = move
+    winapi.mouse_move_rel = move_rel
     winapi.mouse_button = button
     winapi.cursor_pos = lambda: centre   # locked by the game during a round
     winapi.release_all_keys = lambda: None
@@ -133,10 +148,7 @@ def main(path, start=0, seconds=82.0):
         last = s
     print(f"final: status={last.status} rounds={last.games_done} score={last.score} "
           f"hits={last.hits} swings={last.swings} dodged={last.dodged}")
-    m = b.cal
-    print(f"learned map: x = {m.kx:.3f}*mouse + {m.cx:.1f}   y = {m.ky:.3f}*mouse + {m.cy:.1f}"
-          f"   (true {K[0]}*m + {CX:.1f}, {K[1]}*m + {CY:.1f})   aim error at end: "
-          f"{errs[-1] if errs else 0:.2f} radii")
+    print(f"true gains {K}   aim error at end: {errs[-1] if errs else 0:.2f} radii")
 
     on_target = near_bad = 0
     worst = 1e9

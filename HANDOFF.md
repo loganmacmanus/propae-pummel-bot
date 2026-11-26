@@ -152,7 +152,7 @@ Each saddle costs 1000 Tix in the shop once it's unlocked. You can also buy Tix 
 
 ## 8. Propae Pummel bot (built 2026-11-25)
 
-Repo: https://github.com/loganmacmanus/propae-pummel-bot (private) · Release: v1.4.0 (`PropaeBot.exe`)
+Repo: https://github.com/loganmacmanus/propae-pummel-bot (private) · Release: v1.5.0 (`PropaeBot.exe`)
 
 | Item | State |
 |---|---|
@@ -214,3 +214,37 @@ Gotchas from this one:
 - **Pure-Python BFS labelling is too slow** (~30 ms). `vision.label` does union-find over horizontal runs instead (~3 ms), checked against `cv2.connectedComponents`.
 - **POW! lettering is the same yellow as gold Propaes.** It is told apart by fill ratio (letters ≈ 0.3, a body ≥ 0.57) and by ignoring "gold" that appears where the bot just swung.
 - **Score digits:** the last digit is always 0 (scores are multiples of 50), so the right edge of that lit 0 anchors the six digit boxes at a fixed pitch (0.884 × digit height).
+
+### Round 2 of live tuning (2026-11-26, ~60 rounds run by Claude via `tools/live_round.py`)
+
+Measured with new tools (all read `%APPDATA%\PropaeBot\swings.jsonl`):
+- `tools/slam_probe.py`: a slam lands **~0.13 s after the click**; the hammer accepts a new click every **~0.2 s** (clicks inside that are silently ignored).
+- `tools/landing.py`: the real referee. The SCORE display is read ~10x/s; a click *landed* if the score rose between its slam and the next one. (The old "Propae vanished" proxy under-counted.)
+- `tools/round_stats.py`: points/second per phase (normal / King chain / big hammer), King run lengths, gold hit counts.
+- `tools/accuracy.py`: older per-target proxy (kept for reference).
+
+What changed and why (each verified live):
+1. **Two loops** (`bot._play_game` + `_vision_worker`): a vision thread screenshots/tracks nonstop; the hammer loop only swings. Swing decisions use a picture a few hundredths of a second old.
+2. **Cooldown-timed clicks** (`COOLDOWN = 0.205`), and the mouse stays put until the last slam has landed (`DECIDE_AFTER = 0.16`).
+3. **Age limit**: never swing at a Propae up longer than 0.65 s (gold 0.8 s). Clicks at Propaes up >1.1 s landed 41%, under 0.7 s ~90-100%. This was the biggest landing gain.
+4. **No "careful" (wait-to-see-the-ring) swings**: waiting lets the target age; checked clicks landed *less* (76% vs 84%). Only every 8th swing is checked, to keep the aim map current.
+5. **King**: lock capped at 4 s from appearance; the red cape (`vision.find_king`) only extends the lock if it is at the King's spot (it fires falsely in ~8% of King-free frames). King clicks every 0.2 s: 100% of King clicks land; each King goes down in ~2-3 s.
+6. **Gold**: priority 2500; the POW!-effect filter now uses the *normal* ring size (with the big hammer it was hiding real golds).
+7. **Big hammer**: no −200s spawn, so no keep-out; ring centred on groups, whole ring counts as coverage, age limit still applies.
+8. **Last-moment −200 check** before every click using the vision worker's newest tracks. Remaining −200s (~1 per 2 rounds) come from Propaes that pop up under the hammer after the click.
+
+Results: normal-play click landing 52% -> **92-96%**; King clicks 100%. Scores of the last 12 rounds: 40,350 / 43,500 / 45,300 / 38,300 / 39,700 / 44,000 / 45,750 / 39,750 / 42,200 / 39,300 / **49,000** / 38,100. Points/s: normal ~400-530 (owner ~400), big ~640-700 (owner ~800), King chain ~1,000+.
+What decides 50k now: the number of Kings per round (2-3 typical; it depends on gold spawns).
+
+### Round 3 of live tuning (v1.5.0) - averages above 50k
+
+Biggest discoveries (probes in `tools/`):
+- **The hammer is moved by raw mouse MOVEMENT, not mouse position** (`tools/reach_probe.py`, `tools/delta_probe.py`). Under the locked cursor, absolute moves only looked absolute because each started from the centre; that model drifted, shifted ~100 px between rounds, and could not reach the far rim. `aim.RelativeAim`: track the hammer, nudge by distance / gain (~0.66-0.69 px per mouse unit, ~53 ms latency), correct from every settled ring sighting, gains learned as lines in screen y (perspective). The game clamps the hammer at the rim; the whole floor is reachable.
+- **Screen capture is vsync-locked at the monitor rate** (owner: 75 Hz; GDI/mss grab ~13.3 ms whatever the size). So: capture thread (`fastgrab.FastGrab`, half size) -> vision thread (lookup-table colours `vision.classify_fast`, every 4th full-res pixel: 99% the same Propaes, 7.5 ms) -> ~63 frames analysed/s (every frame Roblox draws). Score/end-of-round/disconnect run in a third thread from small full-size grabs.
+- Installing `dxcam` was blocked by the session's safety rules; the GDI StretchBlt grabber needs no extra packages.
+- Owner's mouse has "Enhance pointer precision" ON; probably the cause of the remaining ~18 px median aim error. Not changed (it's the owner's system setting).
+- Owner confirmed: hitting a gold does NOT reset the King chain, but the King matters more, so the lock stays King-only. The big hammer hits only inside the green ring. The "skip the first King" wiki trick did not produce extra Kings (tested twice).
+
+Priorities (owner's request): King > gold (6000) > light blue (900) > lavender (300) > brown (100); fresh Propaes (< 0.65 s) first, older ones (< 1.2 s) only when nothing fresher is up. Big hammer = sweep the whole board (`Brain._sweep`).
+
+Last batch (3 rounds): 47,600 / 48,750 / **57,800** (best). Before that: 46,150 / 48,250 / 49,300 and 47,450 / **51,050**. Normal-play clicks land ~82%, King clicks 92-100%, ~1 -200 per round.

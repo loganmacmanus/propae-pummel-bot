@@ -10,7 +10,7 @@ B = Board(500, 400, 480, 320)
 RX, RY = 48, 32
 
 
-def T(i, x, y, kind, first=0.0):
+def T(i, x, y, kind, first=0.8):
     t = Track(i, x, y, first, first, 900, y - 40, y + 15, x - 20, x + 20)
     t.votes[kind] += 1
     return t
@@ -51,6 +51,28 @@ def test_prefers_value_and_king():
     assert Brain(B).choose([far, T(6, 700, 400, "lightblue")], 1.0, (500, 400), RX, RY).main == 6
 
 
+def test_skips_old_propaes():
+    br = Brain(B)
+    old, fresh = T(1, 300, 400, "lightblue", first=0.0), T(2, 700, 400, "brown", first=1.0)
+    assert br.choose([old, fresh], 1.3, (500, 400), RX, RY).main == 2  # 1.3 s old: skip
+    assert br.choose([old], 1.3, (500, 400), RX, RY) is None
+
+
+def test_big_hammer_sweeps_board():
+    br = Brain(B)
+    br.big = True
+    spots = set()
+    for i in range(12):  # nothing up: it still keeps slamming, moving across the board
+        aim = br.choose([T(9, 500, 400, "indigo")], 1.0, (500, 400), 3 * RX, 3 * RY)
+        assert aim is not None
+        spots.add((round(aim.x), round(aim.y)))
+    assert len(spots) >= 4, spots
+    # a gold anywhere wins the next slam
+    aim = br.choose([T(1, 300, 300, "brown"), T(2, 760, 520, "gold")], 1.0, (500, 400),
+                    3 * RX, 3 * RY)
+    assert 2 in aim.targets
+
+
 def test_only_indigo():
     br = Brain(B)
     assert br.choose([T(1, 500, 400, "indigo")], 1.0, (500, 400), RX, RY) is None
@@ -58,7 +80,7 @@ def test_only_indigo():
 
 def test_no_double_swing():
     br = Brain(B)
-    t = T(1, 500, 400, "brown")
+    t = T(1, 500, 400, "brown", first=1.1)
     t.swings, t.swung_at = 1, 0.9
     assert br.choose([t], 1.0, (500, 400), RX, RY) is None      # just swung
     assert br.choose([t], 1.6, (500, 400), RX, RY) is not None  # still up: retry
@@ -69,20 +91,22 @@ def test_keeps_hitting_king():
     br = Brain(B)
     kx, ky = br.king_spot()
     k = T(1, kx, ky, "king")
-    gold = T(2, 300, 400, "gold")
+    gold = T(2, 300, 400, "gold", first=0.9)
     now = 1.0
     for i in range(6):  # back-to-back hits; nothing else in between, even a gold
         aim = br.choose([k, gold], now, (500, 400), RX, RY)
         assert aim is not None and (aim.x, aim.y) == (kx, ky), (i, aim)
         br.note_swing(aim.x, aim.y, now)
         assert br.choose([k, gold], now + 0.02, (500, 400), RX, RY) is None  # waits
-        now += 0.15
+        now += br.p.king_retry + 0.01
     # the hammer hides the King for a moment: still locked on its spot
     aim = br.choose([gold], now, (500, 400), RX, RY)
     assert aim is not None and (aim.x, aim.y) == (kx, ky)
     br.note_swing(aim.x, aim.y, now)
-    # gone for a while: back to normal targets
-    aim = br.choose([gold], now + 1.0, (500, 400), RX, RY)
+    # gone for a while: back to normal targets (a fresh gold)
+    later = now + br.p.king_grace + 0.2
+    gold = T(2, 300, 400, "gold", first=later - 0.3)
+    aim = br.choose([gold], later, (500, 400), RX, RY)
     assert aim is not None and aim.main == 2
 
 

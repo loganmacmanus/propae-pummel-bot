@@ -154,3 +154,9 @@ try:  # 1 ms timer resolution for smoother sleeps while the app runs
     ctypes.WinDLL("winmm").timeBeginPeriod(1)
 except Exception:  # noqa: BLE001
     pass
+
+
+def mouse_move_rel(dx: int, dy: int) -> None:
+    """Relative mouse movement (raw delta), like a physical mouse nudge."""
+    _send(INPUT(INPUT_MOUSE, _INPUTUNION(mi=MOUSEINPUT(int(dx), int(dy), 0, MOUSEEVENTF_MOVE,
+                                                        0, 0))))

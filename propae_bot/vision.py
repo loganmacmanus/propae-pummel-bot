@@ -245,25 +245,58 @@ def classify(crop: np.ndarray, keep: np.ndarray | None = None) -> np.ndarray:
     return cls
 
 
+_LUT = None
+GREEN = 6  # the hammer ring, only in the fast lookup table
+
+
+def _build_lut() -> np.ndarray:
+    """Colour -> class table over 6-bit-per-channel colours (built once, ~0.3 s), from the
+    same rules as classify(). One table lookup per pixel is ~4x faster than the HSV maths."""
+    q = np.arange(64, dtype=np.int32) * 4 + 2
+    B_, G_, R_ = np.meshgrid(q, q, q, indexing="ij")
+    cols = np.stack([B_.ravel(), G_.ravel(), R_.ravel()], 1).astype(np.uint8).reshape(-1, 1, 3)
+    lut = classify(cols)[:, 0].copy()
+    b, g, r = cols[:, 0, 0].astype(np.int16), cols[:, 0, 1].astype(np.int16), cols[:, 0, 2].astype(np.int16)
+    lut[(g > 150) & (r < 120) & (b < 120) & (g - r > 90)] = GREEN
+    return lut
+
+
+def classify_fast(crop: np.ndarray, keep: np.ndarray | None = None) -> np.ndarray:
+    """classify() through the lookup table (plus GREEN for the hammer ring)."""
+    global _LUT
+    if _LUT is None:
+        _LUT = _build_lut()
+    a = _bgr(crop)
+    idx = ((a[..., 0].astype(np.int32) >> 2) << 12) | ((a[..., 1].astype(np.int32) >> 2) << 6)         | (a[..., 2].astype(np.int32) >> 2)
+    cls = _LUT[idx]
+    if keep is not None:
+        cls = np.where(keep, cls, NONE).astype(np.uint8)
+    return cls
+
+
 _mask_cache: dict = {}
 
 
-def _floor_mask(board: Board, shape, x0: int, top: int) -> np.ndarray:
+def _floor_mask(board: Board, shape, x0: int, top: int, step: int = STEP) -> np.ndarray:
     """Pixels whose foot (a bit lower on screen) is on the floor. Cached per board."""
-    key = (round(board.cx), round(board.cy), round(board.ax), round(board.ay), shape, x0, top)
+    key = (round(board.cx), round(board.cy), round(board.ax), round(board.ay), shape, x0, top,
+           step)
     m = _mask_cache.get(key)
     if m is None:
         yy, xx = np.mgrid[0:shape[0], 0:shape[1]]
-        X = x0 + xx * STEP
-        Y = top + yy * STEP
+        X = x0 + xx * step
+        Y = top + yy * step
         m = board.norm(X, Y + 0.05 * 2 * board.ay) < 1.0
         _mask_cache.clear()
         _mask_cache[key] = m
     return m
 
 
-def find_propaes(img: np.ndarray, board: Board, min_size: float = 0.022) -> list[Propae]:
-    """All Propaes standing on the floor, with an aim point and a kind."""
+def find_propaes(img: np.ndarray, board: Board, min_size: float = 0.022, step: int = STEP,
+                 fast: bool = False) -> list[Propae]:
+    """All Propaes standing on the floor, with an aim point and a kind. `step` = which
+    pixels to look at (1 on an already half-size picture); `fast` = lookup-table colours."""
+    STEP = step  # noqa: N806
     bx, by, bw, bh = board.bbox
     H, W = img.shape[:2]
     # include a margin above the board: Propaes at the back stick out over the rim
@@ -271,7 +304,8 @@ def find_propaes(img: np.ndarray, board: Board, min_size: float = 0.022) -> list
     x0, x1 = max(0, bx), min(W, bx + bw)
     y1 = min(H, by + bh)
     crop = img[top:y1:STEP, x0:x1:STEP]
-    cls = classify(crop, _floor_mask(board, crop.shape[:2], x0, top))
+    keep = _floor_mask(board, crop.shape[:2], x0, top, STEP)
+    cls = classify_fast(crop, keep) if fast else classify(crop, keep)
 
     min_px = (min_size * 2 * board.ax / STEP) ** 2
     out: list[Propae] = []
@@ -384,7 +418,7 @@ def _mark_king(img: np.ndarray, board: Board, ps: list[Propae]) -> None:
             p.kind = "king"
 
 
-def find_ring(img: np.ndarray, board: Board | None = None) -> Ring | None:
+def find_ring(img: np.ndarray, board: Board | None = None, step: int = STEP) -> Ring | None:
     """The bright green hammer ring (its size grows after hitting the King). With a board,
     search the floor area; without one, search the whole (small) image."""
     H, W = img.shape[:2]
@@ -394,7 +428,7 @@ def find_ring(img: np.ndarray, board: Board | None = None) -> Ring | None:
         x0, x1 = max(0, bx), min(W, bx + bw)
     else:
         x0, y0, x1, y1 = 0, 0, W, H
-    a = _bgr(img)[y0:y1:STEP, x0:x1:STEP].astype(np.int16)
+    a = _bgr(img)[y0:y1:step, x0:x1:step].astype(np.int16)
     b, g, r = a[..., 0], a[..., 1], a[..., 2]
     m = (g > 150) & (r < 120) & (b < 120) & (g - r > 90)
     if m.sum() < 12:
@@ -405,11 +439,11 @@ def find_ring(img: np.ndarray, board: Board | None = None) -> Ring | None:
         if len(c) > 0.2 * len(comps[0]):
             pts = np.vstack([pts, c])
     ys, xs = pts[:, 0], pts[:, 1]
-    rx = (xs.max() - xs.min()) / 2 * STEP
-    ry = (ys.max() - ys.min()) / 2 * STEP
+    rx = (xs.max() - xs.min()) / 2 * step
+    ry = (ys.max() - ys.min()) / 2 * step
     if rx < 6:
         return None
-    return Ring(x=x0 + (xs.max() + xs.min()) / 2 * STEP, y=y0 + (ys.max() + ys.min()) / 2 * STEP,
+    return Ring(x=x0 + (xs.max() + xs.min()) / 2 * step, y=y0 + (ys.max() + ys.min()) / 2 * step,
                 rx=rx, ry=ry)
 
 
@@ -600,3 +634,30 @@ def disconnected(img: np.ndarray) -> bool:
     grey = (abs(b - g) < 6) & (abs(g - r) < 6) & (b > 45) & (b < 75)
     white = (b > 225) & (g > 225) & (r > 225)
     return grey.mean() > 0.45 and 0.01 < white.mean() < 0.2
+
+
+def find_king(img: np.ndarray, board: Board) -> tuple[float, float, float] | None:
+    """The King by its red cape: no other Propae has red, and the cape stays visible when
+    the hammer hides the crown or splits the body. Returns (x, cape_bottom, cape_px) in
+    image px, or None. Searched in the middle part of the floor only (the red SCORE
+    digits are above the board; red '-200' pop-ups are thin text, not a solid cape)."""
+    H, W = img.shape[:2]
+    x0 = int(max(0, board.cx - 0.55 * board.ax))
+    x1 = int(min(W, board.cx + 0.55 * board.ax))
+    y0 = int(max(0, board.cy - 1.0 * board.ay))
+    y1 = int(min(H, board.cy + 0.35 * board.ay))
+    st = 2
+    h, s, v = hsv(_bgr(img)[y0:y1:st, x0:x1:st])
+    red = (((h <= 5) | (h >= 170)) & (s >= 150) & (v >= 60) & (v <= 235))
+    min_px = (0.045 * board.ax / st) ** 2
+    if red.sum() < min_px:
+        return None
+    comps = sorted(label(red), key=len, reverse=True)
+    comps = [c for c in comps if len(c) >= 0.25 * min_px][:3]
+    if not comps or sum(len(c) for c in comps) < min_px:
+        return None
+    pts = np.vstack(comps)
+    ys, xs = pts[:, 0], pts[:, 1]
+    if (xs.max() - xs.min()) * st > 0.4 * board.ax:  # cape is compact, not scattered text
+        return None
+    return (x0 + xs.mean() * st, y0 + np.percentile(ys, 95) * st, len(pts) * st * st)

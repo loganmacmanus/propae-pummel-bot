@@ -14,8 +14,8 @@ Propae Pummel is a 75-second round. Propaes pop out of a round floor and you hit
 |---|---|---|
 | Brown, orange beak | +100 | Hits it |
 | Lavender | +250 | Hits it |
-| Gold | +200 → +1,000 | Goes for it early: gold hits in a row pay more, and every 4th one spawns the King |
-| Light blue | +750 | Hits it first when it can |
+| Gold | +500 | Top priority after the King: every 4th gold hit summons the King |
+| Light blue | +750 | Next after gold, then lavender, then brown |
 | **Indigo (dark blue)** | **−200** | **Never hits it**, and keeps the hammer well away from it |
 | King (crowned, in the middle) | +200 → +1,000, then the big hammer | Appears after 4 gold hits. The bot locks onto it and hits it back to back (hitting anything else resets its chain) until the hammer turns huge for ~10 s, then sweeps up whole groups per swing. No −200 Propaes appear during the big hammer |
 
@@ -51,7 +51,8 @@ Your settings and history are saved in `%APPDATA%\PropaeBot\`.
 - **Tells the effects apart.** Score pop-ups, *POW!* bursts, smoke and the hammer are bright or saturated; Propae bodies are muted. Blobs that look like *POW!* lettering are thrown out, and a "gold" blob that appears right where it just swung is ignored.
 - **Measures the board's shape every time.** The window's shape changes how round the floor looks, so the bot measures it instead of assuming it.
 - **Follows each Propae** from frame to frame, so it knows how long each one has been up and doesn't swing twice at one it already hit.
-- **Aims the way the game really works.** During a round the game locks the mouse cursor to the middle of the window and moves the hammer by a scaled version of where the mouse is sent. The bot sends the mouse to the spot that puts the ring on the target, checks where the ring actually lands every few swings, and keeps re-learning that mapping, because it shifts a little between and during rounds. The **Aim** line in the app shows how it's doing.
+- **Moves the hammer like a hand does.** During a round the game locks the cursor and moves the hammer by how far the mouse *moves*, stopping it at the rim. The bot keeps track of where the hammer is, nudges the mouse by exactly the distance to the next target, and corrects itself every time it sees the ring standing still. It learns how far the hammer moves per nudge across the board (less at the far side, because of the camera angle).
+- **Sees every frame.** One thread grabs the screen at half size on every refresh, a second analyses each frame as it arrives (about 60 a second, every frame Roblox draws) using a colour lookup table, and a third reads the score and watches for the end of the round. The hammer loop only swings, once every 0.2 s (as fast as the game allows), always using the newest picture.
 - **Chooses the best swing.** It scores every possible swing by the points under the hammer divided by the time to get there, and gives a bonus to Propaes that have been up a while (they sink soon). Any swing whose hammer could reach an indigo Propae is rejected; if a good target stands next to one, it aims slightly to the far side. Right before every click it looks once more, in case an indigo just popped up under the hammer.
 - **Plays like a human** (optional, on by default): curved, eased mouse flicks at varied speeds, small aim spread, varied click timing, now and then lets a +100 go, and short breaks between rounds with a longer one every few rounds.
 

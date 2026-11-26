@@ -24,6 +24,7 @@ class Track:
     votes: collections.Counter = field(default_factory=collections.Counter)
     swung_at: float = 0.0  # last time we clicked on it
     covered: bool = False  # the ring was on it at that click
+    first_swing: float = 0.0
     swings: int = 0
 
     @property

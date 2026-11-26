@@ -81,3 +81,97 @@ class HammerMap:
     @property
     def n(self) -> int:
         return len(self.samples)
+
+
+class RelativeAim:
+    """How the game really moves the hammer (measured with tools/delta_probe.py and
+    tools/reach_probe.py): it ignores where the cursor is (it's locked to the window
+    centre) and moves the hammer by the raw mouse MOVEMENT, about 0.66-0.69 screen px per
+    mouse unit, ~53 ms later, and stops it at the board's rim. So the bot does what a
+    hand does: it keeps an estimate of where the hammer is, nudges the mouse by the
+    distance to the target, and corrects the estimate whenever it sees the ring standing
+    still. Coordinates are capture px.
+
+    Perspective: the floor is seen at an angle, so a mouse unit moves the ring fewer
+    screen px at the far (top) side than at the near side. The gains are therefore
+    learned as straight lines in screen y from the bot's own observed moves."""
+
+    def __init__(self, board_cy: float = 0.0, board_ay: float = 1.0):
+        self.cy, self.ay = board_cy, board_ay
+        self.kx0, self.ky0 = 0.68, 0.66      # gains at the board's centre line
+        self.sx = self.sy = 0.0              # change of gain per board half-height
+        self.samples: list = []              # (ny_mid, axis, gain)
+        self.pos = None          # estimated ring position
+        self.moved_at = -1e9     # perf time of the last nudge
+        self.last_move = None    # (mouse dx, mouse dy) of the last nudge
+        self.moved_from = None   # estimate before the last nudge
+        self.errors: list = []   # px between estimate and sighting (for logs)
+
+    def known(self) -> bool:
+        return self.pos is not None
+
+    def gains(self, y: float) -> tuple[float, float]:
+        ny = (y - self.cy) / self.ay
+        kx = min(1.2, max(0.3, self.kx0 + self.sx * ny))
+        ky = min(1.2, max(0.3, self.ky0 + self.sy * ny))
+        return kx, ky
+
+    def nudge_for(self, tx: float, ty: float) -> tuple[int, int]:
+        kx, ky = self.gains(0.5 * (self.pos[1] + ty))   # gain along the middle of the move
+        return int(round((tx - self.pos[0]) / kx)), int(round((ty - self.pos[1]) / ky))
+
+    def moved(self, tx: float, ty: float, mdx: int, mdy: int, now: float) -> None:
+        self.moved_from = self.pos
+        self.last_move = (mdx, mdy)
+        self.pos = (tx, ty)
+        self.moved_at = now
+
+    def _refit(self) -> None:
+        for axis in ("x", "y"):
+            pts = [(n, g) for n, a_, g in self.samples[-60:] if a_ == axis]
+            if len(pts) < 6:
+                continue
+            ns = np.array([q[0] for q in pts])
+            gs = np.array([q[1] for q in pts])
+            if np.ptp(ns) < 0.4:
+                med = float(np.median(gs))
+                if axis == "x":
+                    self.kx0 = med
+                else:
+                    self.ky0 = med
+                continue
+            slope, icpt = np.polyfit(ns, gs, 1)
+            res = gs - (slope * ns + icpt)
+            ok = np.abs(res) <= max(0.03, 2.5 * np.median(np.abs(res)))
+            if ok.sum() >= 5:
+                slope, icpt = np.polyfit(ns[ok], gs[ok], 1)
+            if axis == "x":
+                self.kx0, self.sx = float(icpt), float(np.clip(slope, -0.4, 0.4))
+            else:
+                self.ky0, self.sy = float(icpt), float(np.clip(slope, -0.4, 0.4))
+
+    def observe(self, rx: float, ry: float, seen_at: float, near_rim: bool = False) -> float | None:
+        """A ring sighting. Used only if it was taken well after the last nudge (the ring
+        shows up ~53 ms late). Returns how far off the estimate was, in px."""
+        if seen_at - self.moved_at < 0.085:
+            return None
+        if self.pos is None:
+            self.pos = (rx, ry)
+            return 0.0
+        err = ((rx - self.pos[0]) ** 2 + (ry - self.pos[1]) ** 2) ** 0.5
+        if self.moved_from is not None and self.last_move is not None and not near_rim:
+            mdx, mdy = self.last_move
+            ny = ((self.moved_from[1] + ry) / 2 - self.cy) / self.ay
+            if abs(mdx) > 50:
+                g = (rx - self.moved_from[0]) / mdx
+                if 0.3 < g < 1.2:
+                    self.samples.append((ny, "x", g))
+            if abs(mdy) > 50:
+                g = (ry - self.moved_from[1]) / mdy
+                if 0.3 < g < 1.2:
+                    self.samples.append((ny, "y", g))
+            self._refit()
+            self.errors.append(round(err, 1))
+        self.moved_from = None
+        self.pos = (rx, ry)
+        return err
