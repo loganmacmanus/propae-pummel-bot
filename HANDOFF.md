@@ -152,7 +152,7 @@ Each saddle costs 1000 Tix in the shop once it's unlocked. You can also buy Tix 
 
 ## 8. Propae Pummel bot (built 2026-11-25)
 
-Repo: https://github.com/loganmacmanus/propae-pummel-bot (private) · Release: v1.2.0 (`PropaeBot.exe`)
+Repo: https://github.com/loganmacmanus/propae-pummel-bot (private) · Release: v1.3.0 (`PropaeBot.exe`)
 
 | Item | State |
 |---|---|
@@ -162,7 +162,9 @@ Repo: https://github.com/loganmacmanus/propae-pummel-bot (private) · Release: v
 | Desktop app + exe + desktop shortcut | Built and launches |
 | Live test v1.0.0 (owner, `Videos\2026-11-25 23-40-15.mkv`) | **Failed**, fixed in v1.1.0 (below). Scored ~2,150 |
 | Live test v1.1.0 (`Videos\2026-11-26 00-48-26.mkv`) | **Failed**: 5,350. Aim drifted to the left half; final score never read. Fixed in v1.2.0 (below) |
-| Live test v1.2.0 | **Not done yet** |
+| Live test v1.2.0 (owner) | Hesitated, barely swung: the ring stopped 100+ px short of the mouse and the bot waited for it |
+| Live probe (`tools/probe.py`) | **The key finding:** during a round the game locks the cursor to the window centre and puts the ring at a linear function of where the mouse was sent: ring = 0.647*mx + 322, 0.636*my + 362 (client px), 50-55 ms later, last move wins. The offset shifts ~100 px between rounds and creeps within a round |
+| v1.3.0 live rounds (run by Claude via `tools/live_round.py`) | 23,150 / 24,300 / 27,750 / 25,700. Owner's own round: 37,050. Saddle needs 50,000 |
 
 What went wrong in the v1.0.0 live test, and the fix:
 1. **"Multiple games" / slow / clicks off the board.** A blue icon in Roblox's player list (right edge) passed the Play Again check, so every 0.5 s the bot "ended the round", paused like a human between rounds (sometimes 15-45 s) and then clicked the player list. Fix: the buttons must be solid discs of button size, Play Again straight above Quit (same size, 2.3-4.2 diameters higher), seen twice in a row.
@@ -171,14 +173,22 @@ What went wrong in the v1.0.0 live test, and the fix:
 4. (v1.1.0) **Aim drifted off to one side.** The ring appears on screen 50-80 ms after the mouse moves; v1.1.0 read it after 35-40 ms, learned a scale+offset from stale/mid-flight readings and diverged. Fix (v1.2.0): mouse goes straight to the target, the bot polls until the ring arrives, and only a small capped offset is learned, only from settled readings that moved away from the pre-move spot. A nudge waits for the ring to react before re-reading.
 5. (v1.1.0) **Final score never read live.** OBS stretches Roblox's 1920x1017 game area (the window's title bar takes 23 px) to 1920x1080, so every recording is 6% taller than what the bot sees; the rim ratio and digit sizes measured from recordings were wrong live. Fix: rim height/width ratio measured per image (0.635 live, 0.675 in recordings); digit pitch/width from the board's *width* (0.1149 / 0.090 x half-width). Tests and the dry run now also run at the live 1017 shape.
 6. (v1.1.0) **Hits over-counted** (any Propae sinking after a swing). Now only if the ring sat on it at the click and it vanished within 0.4 s.
-7. **Gold under-rated.** Wiki: gold in a row pays +200/+300/+400/+500/+1000 and every 4th gold spawns the King. `brain.PRIORITY` gold = 1100, King = 4000.
+7. (v1.2.0) **Aiming at the target itself was wrong all along.** The cursor is locked; see the probe row above. `aim.HammerMap` inverts the measured linear map, learns slopes from settled swings and the offset from the last 8 only. Propaes outside the reachable area (a thin strip at the far top) are skipped.
+8. **Quick swings** (v1.3.0): once the map is trusted, click 30 ms after the move without waiting to see the ring; every 4th swing is a checked one. Hit rate stayed ~30% of swings, rate went from ~3.5 to ~4 per second.
+9. **Start key is F, not E.** The bot presses F itself when it sees the "[F] Play Propae Pummel" bubble AND the red-orange PROPAE PUMMEL signs (max 3 tries).
+10. **Gold under-rated.** Wiki: gold in a row pays +200/+300/+400/+500/+1000 and every 4th gold spawns the King. `brain.PRIORITY` gold = 1100, King = 4000.
 
 Facts measured from the recording (1920×1080):
 - Colours (OpenCV HSV): brown +100 H 4-21 S 38-130 V 70-165 · lavender +250 H 132-168 · lightblue +750 H 90-110, V 150+ · gold +500 H 21-35, S 170+, V 200+ · **indigo −200 H 108-132, S 95+, V 36-125** (floor is H 113 too but V ≈ 14).
 - Propaes stay up ~1-1.6 s (median ~1 s); 5-6 on the floor at once, max 12.
 - The green ring = mouse position on the floor, half-width ≈ 0.10 × board half-width; after a King hit it grows 2-3×.
-- Round start: press **E** at the machine (₺250). Round end: blue **Play Again (₺250)** button appears above red **[Q] Quit** in a panel at the right edge.
+- Round start: press **F** at the machine (₺250). Round end: blue **Play Again (₺250)** button appears above red **[Q] Quit** in a panel at the right edge.
 - The cursor is hidden during play; the ring is the cursor.
+
+Ideas for getting from ~26k to 50k (not tried yet):
+- Find out whether the hammer ignores clicks during its slam animation (a cooldown). If so, clicking faster than that is wasted; time clicks to the cooldown instead.
+- Log, per swing, whether the score went up (read the display more often) to measure real hit rate per target kind and distance.
+- Prefer close targets more strongly; most Propaes are only up ~1 s.
 
 If the next live test fails, check in this order:
 1. **Clicks don't swing the hammer.** Confirm Roblox is focused. Try a longer `hold` in `HumanProfile`.

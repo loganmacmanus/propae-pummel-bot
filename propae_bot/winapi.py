@@ -93,9 +93,9 @@ KEYEVENTF_KEYUP, KEYEVENTF_SCANCODE = 0x0002, 0x0008
 MOUSEEVENTF_MOVE, MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP = 0x0001, 0x0002, 0x0004
 MOUSEEVENTF_ABSOLUTE, MOUSEEVENTF_VIRTUALDESK = 0x8000, 0x4000
 
-# Roblox reads hardware scan codes. Propae Pummel is played with the mouse; E starts a
+# Roblox reads hardware scan codes. Propae Pummel is played with the mouse; F starts a
 # game at a machine (we don't use it: the player starts the first game themselves).
-SCAN = {"e": 0x12}
+SCAN = {"f": 0x21}
 
 
 def _send(*inputs: INPUT) -> None:

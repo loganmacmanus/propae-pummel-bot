@@ -17,8 +17,8 @@ CASES = {
 
 
 def _shape(f, scale):
-    if scale == "live":
-        return cv2.resize(f, (f.shape[1], 1017), interpolation=cv2.INTER_AREA)
+    if scale == "live":  # the live game area is the top 1920x1017 of the recording
+        return f[:1017]
     if scale != 1.0:
         return cv2.resize(f, None, fx=scale, fy=scale, interpolation=cv2.INTER_AREA)
     return f
@@ -27,7 +27,7 @@ def _shape(f, scale):
 def main(path):
     cap = cv2.VideoCapture(path)
     bad = 0
-    # 1.0 / 0.6 = as recorded; 'live' = un-stretched to the 1017-high game area the bot sees
+    # 1.0 / 0.6 = as recorded; 'live' = the 1920x1017 game area the bot sees
     for scale in (1.0, 0.6, 'live'):
         for fr, (score, kinds) in CASES.items():
             cap.set(cv2.CAP_PROP_POS_FRAMES, fr)

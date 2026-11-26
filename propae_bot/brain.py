@@ -78,7 +78,9 @@ class Brain:
         return self.board.norm(x, y) < 0.98
 
     def choose(self, tracks: list[Track], now: float, cursor: tuple[float, float],
-               rx: float, ry: float) -> Aim | None:
+               rx: float, ry: float, reachable=lambda x, y: True) -> Aim | None:
+        """Best swing, or None. `cursor` is where the ring is now; `reachable(x, y)` says
+        whether the hammer can be put there at all."""
         p = self.p
         bad = [t for t in tracks if t.kind == "indigo"]
         good = [t for t in tracks if t.value > 0 and not self._is_effect(t, rx, ry)]
@@ -113,7 +115,7 @@ class Brain:
                 for k in (0.3, 0.55):
                     options.append((fx + dx / n * k * rx, fy + dy / n * k * ry))
             for ax, ay in options:
-                if not safe(ax, ay):
+                if not safe(ax, ay) or not reachable(ax, ay):
                     continue
                 under = [u for u in good if dist(ax, ay, *_foot(u)) <= p.cover and
                          (u is t or swingable(u))]

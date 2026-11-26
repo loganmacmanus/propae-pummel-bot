@@ -14,14 +14,20 @@ import mss
 import numpy as np
 
 from . import config, winapi
-from .aim import AimOffset
+from .aim import SETTLE, HammerMap
 from .brain import Brain
 from .human import Humanizer, HumanProfile
 from .tracker import Tracker
 from .vision import (Board, end_buttons, find_board, find_indigo, find_play_again,
-                     find_propaes, find_ring, quit_visible, read_score)
+                     find_play_prompt, find_propaes, find_ring, quit_visible, read_score)
 
 SADDLE_SCORE = 50_000
+# The ring counts as "on target" within this many ring radii: a Propae body is about a
+# ring wide, so this still hits, and it saves a re-aim (~0.1 s) on most swings.
+ARRIVE = 0.45
+QUICK = True        # click without waiting to see the ring once the mapping is trusted
+QUICK_DELAY = 0.03  # s between the mouse move and the click in a quick swing
+CHECK_EVERY = 4     # every 4th swing waits and checks where the ring really lands
 # goal key -> (max games, stop early once a game scores this much or more)
 GOALS = {
     "1": (1, None),
@@ -72,7 +78,12 @@ class Bot(threading.Thread):
         self.games_done = 0
         self.best = 0
         self.snap = Snapshot(running=True, games_total=self.max_games)
-        self.cal = AimOffset()   # small learned aim offset, kept across rounds
+        self.cal = HammerMap()   # mouse -> hammer ring mapping, kept across rounds
+        self._mouse = None       # where we last sent the mouse (screen px)
+        self.f_presses = 0       # F presses in a row that didn't start a round
+        self._swing_no = 0
+        self._recent_err = 1.0   # how far checked swings landed from target (ring radii)
+        self.last_f = -1e9
         self._swings_log: list = []
         self._hwnd = None
         self._stats: dict = {}
@@ -160,11 +171,28 @@ class Bot(threading.Thread):
                     self._sleep(0.3)
                 continue
             if board is None or not quit_visible(img):
+                if (self.s.auto_replay and not self.finished and self.f_presses < 3 and
+                        winapi.is_foreground(hwnd) and find_play_prompt(img) is not None and
+                        time.perf_counter() - self.last_f > 6.0):
+                    if not self._sleep(self.human.pause_between_games()
+                                       if self.games_done else 0.8):
+                        break
+                    if find_play_prompt(self._grab(*rect)) is not None and \
+                            winapi.is_foreground(hwnd):
+                        self.log("At the machine - pressing F to start a round "
+                                 "(250 Loomicoins).")
+                        winapi.key_event("f", up=False)
+                        time.sleep(self.rng.uniform(0.05, 0.11))
+                        winapi.key_event("f", up=True)
+                        self.f_presses += 1
+                        self.last_f = time.perf_counter()
+                    continue
                 self._emit(status="Waiting for a round",
-                           detail="Stand at a Propae Pummel machine and press E to play "
+                           detail="Stand at a Propae Pummel machine and press F to play "
                                   "(250 Loomicoins). I take over when the board appears.")
                 self._sleep(0.25)
                 continue
+            self.f_presses = 0
             board = self._steady_board(rect) or board
             if self._play_game(hwnd, rect, board):
                 played_in_view = True
@@ -205,6 +233,13 @@ class Bot(threading.Thread):
         tracker = Tracker(board)
         brain = Brain(board)
         cal = self.cal
+        cal.reset_for(cw, ch, board_full.cx, board_full.cy, board_full.ax, board_full.ay)
+        margin = 8
+
+        def reachable(x, y):
+            """Can the ring be put at (x, y) (capture px) with the mouse inside the window?"""
+            mx_, my_ = cal.mouse_for(x + left, y + top)
+            return margin <= mx_ <= cw - margin and margin <= my_ <= ch - margin
         rx, ry = 0.10 * board.ax, 0.10 * board.ay   # hammer ring size until we see it
         normal_rx = None
         ring_seen = None
@@ -242,6 +277,11 @@ class Bot(threading.Thread):
         def nb(x, y):
             return (x - board.cx) / board.ax, (y - board.cy) / board.ay
 
+        last_tracks_t = [time.perf_counter()]
+
+        def tracks_seen_recently(now_):
+            return now_ - last_tracks_t[0] < 1.5
+
         while not self.stopping:
             now = time.perf_counter()
             fg = winapi.is_foreground(hwnd)
@@ -263,17 +303,21 @@ class Bot(threading.Thread):
                         break
                 else:
                     end_seen = 0
-                if quit_btn is not None:
+                # Quit button gone AND board gone = we left the machine. (Quit alone can be
+                # hidden by a Windows notification popping up over that corner.)
+                if quit_btn is not None or tracks_seen_recently(now):
                     no_quit_since = 0.0
                 else:
                     no_quit_since = no_quit_since or now
-                    if now - no_quit_since > 2.5:
+                    if now - no_quit_since > 2.5 and find_board(self._grab(*rect)) is None:
                         self.log("The game view closed - waiting for the next round.")
                         return False
 
             img = self._grab(sx, sy, W, H)
             t_cap = time.perf_counter()
             tracks = tracker.update(find_propaes(img, board), t_cap)
+            if tracks:
+                last_tracks_t[0] = t_cap
             frame += 1
             if frame % 3 == 0:
                 ring = find_ring(img, board)
@@ -304,20 +348,19 @@ class Bot(threading.Thread):
                     dodged.add(t.id)
 
             if fg:
-                cx, cy = winapi.cursor_pos()
-                here = ring_seen or cal.ring_for(cx - sx, cy - sy, rx, ry)
-                aim = brain.choose(tracks, t_cap, here, rx, ry)
+                here = ring_seen or (board.cx, board.cy)
+                aim = brain.choose(tracks, t_cap, here, rx, ry, reachable)
                 if aim is not None:
                     main = next(t for t in tracks if t.id == aim.main)
                     if self.human.skip(aim.value) and main.swings == 0:
                         main.swings = 99  # let this one go, like a person sometimes does
                     else:
                         jx, jy = self.human.jitter(aim.x, aim.y, 0.5 * rx, 0.5 * ry)
-                        # jitter must not push the ring towards an indigo
-                        if not brain.is_safe(jx, jy, tracks, rx, ry):
+                        # jitter must not push the ring towards an indigo or out of reach
+                        if not brain.is_safe(jx, jy, tracks, rx, ry) or not reachable(jx, jy):
                             jx, jy = aim.x, aim.y
                         aim_shown = (jx, jy)
-                        clicked, landed = self._swing(cal, jx, jy, rx, ry, sx, sy, W, H,
+                        clicked, landed = self._swing(cal, jx, jy, rx, ry, rect, left, top,
                                                       grab_ring, board, tracks, brain,
                                                       fresh_bad, ring_seen)
                         if self.stopping:
@@ -361,80 +404,102 @@ class Bot(threading.Thread):
         self._stats = {"hits": hits, "swings": swings, "dodged": len(dodged), "kings": kings}
         return not self.stopping
 
-    def _swing(self, aimo: AimOffset, tx, ty, rx, ry, sx, sy, W, H, grab_ring,
+    def _swing(self, hmap: HammerMap, tx, ty, rx, ry, rect, left, top, grab_ring,
                board: Board, tracks, brain, fresh_bad, pre) -> tuple[bool, tuple | None]:
-        """Put the ring on (tx, ty) (capture coordinates) and click.
+        """Put the ring on (tx, ty) (capture px) and click.
 
-        In a live game the ring shows up on screen 50-80 ms after the mouse moves, so the
-        bot moves the mouse, then keeps looking until the ring has really arrived (or has
-        settled somewhere) before clicking. `pre` is where the ring was before the move:
-        a ring still seen there is an old picture, not a landing spot.
-        Returns (clicked, ring position seen)."""
-
-        def clamp(x, y):  # never send the mouse outside the floor area we captured
-            return min(max(x, 2), W - 3), min(max(y, 2), H - 3)
+        The game locks the cursor to the window centre and puts the ring at a linear
+        function of where the mouse was sent (see aim.py), about 55 ms later. So: send the
+        mouse to the inverse of that mapping, wait for the ring, check it, fix once if the
+        mapping was off, click. Returns (clicked, ring position seen)."""
+        cl, ct, cw, ch = rect
+        margin = 8
 
         def d_rx(a_, b_):
             return math.hypot((a_[0] - b_[0]) / rx, (a_[1] - b_[1]) / ry)
 
+        def mouse_for(x, y):  # capture px of the ring -> client px of the mouse
+            mx_, my_ = hmap.mouse_for(x + left, y + top)
+            return (min(max(mx_, margin), cw - margin), min(max(my_, margin), ch - margin))
+
         T = (tx, ty)
-        mx, my = clamp(*aimo.mouse_for(tx, ty, rx, ry))
-        if not self.human.flick(sx + mx, sy + my, should_stop=lambda: self.stopping):
+        mx, my = mouse_for(tx, ty)
+        if not self.human.flick(cl + mx, ct + my, start=self._mouse,
+                                should_stop=lambda: self.stopping):
             return False, None
-        t0 = time.perf_counter()
-        min_click = t0 + max(0.03, self.human.settle())
-        deadline = t0 + 0.26
-        half = max(2.6 * rx, 0.22 * board.ax)
-        far_move = pre is not None and d_rx(T, pre) > 0.6
-        seen = last = nudged_from = None
-        nudge_wait = 0.0
+        self._mouse = (cl + mx, ct + my)
+        t_move = time.perf_counter()
+
+        # Quick swing: once the mapping is trusted, click right after the move instead of
+        # waiting ~65 ms to *see* the ring (that delay is mostly screen lag; the game knows
+        # the hammer's new spot after about one frame). Every few swings is still a
+        # checked one, so the mapping keeps up with the camera's slow drift.
+        self._swing_no += 1
+        if (QUICK and hmap.n >= 8 and self._recent_err < 0.35 and
+                self._swing_no % CHECK_EVERY != 0):
+            winapi.precise_sleep_until(t_move + QUICK_DELAY)
+            spot = (hmap.ring_for(mx, my)[0] - left, hmap.ring_for(mx, my)[1] - top)
+            if not winapi.is_foreground(self._hwnd) or                     not brain.is_safe(*spot, tracks, rx, ry):
+                return False, None
+            self.human.click()
+            self._log_swing({"t": round(time.time(), 3), "target": [round(tx), round(ty)],
+                             "mouse": [round(mx), round(my)], "quick": True})
+            return True, spot
+
+        far_move = pre is not None and d_rx(T, pre) > 0.5
+        seen = last = None
         arrived = corrected = False
         reads = []
+        winapi.precise_sleep_until(t_move + SETTLE - 0.012)
+        deadline = t_move + SETTLE + 0.09
+        half = max(2.6 * rx, 0.22 * board.ax)
         while time.perf_counter() < deadline and not self.stopping:
             r = grab_ring(tx, ty, half)
-            t_r = time.perf_counter() - t0
+            t_r = time.perf_counter() - t_move
             if r is not None:
                 reads.append((round(1000 * t_r), round(r[0] - tx), round(r[1] - ty)))
-                # an old picture: still where it was before the move (or before the nudge)
-                stale = (far_move and d_rx(r, pre) < 0.25) or                     (nudged_from is not None and d_rx(r, nudged_from) < 0.08 and
-                     time.perf_counter() < nudge_wait)
+                stale = far_move and d_rx(r, pre) < 0.2
                 if not stale:
                     seen = r
-                    off = d_rx(r, T)
-                    settled = last is not None and d_rx(r, last) < 0.06 and t_r > 0.05
-                    if settled:
-                        aimo.add(mx, my, r[0], r[1], rx, ry)
-                    if off <= 0.3 and (settled or t_r > 0.03):
+                    if last is not None and d_rx(r, last) < 0.05:   # settled: learn
+                        hmap.add(mx, my, r[0] + left, r[1] + top)
+                        if d_rx(r, T) <= ARRIVE:
+                            arrived = True
+                            break
+                        if corrected:
+                            break
+                        # mapping was off here: re-aim with the updated mapping, once
+                        nx, ny = mouse_for(tx, ty)
+                        if math.hypot(nx - mx, ny - my) < 2:
+                            break
+                        mx, my = nx, ny
+                        winapi.mouse_move(cl + mx, ct + my)
+                        self._mouse = (cl + mx, ct + my)
+                        t_move = time.perf_counter()
+                        corrected = True
+                        pre, far_move, last = r, True, None
+                        winapi.precise_sleep_until(t_move + SETTLE - 0.012)
+                        deadline = t_move + SETTLE + 0.09
+                        continue
+                    if d_rx(r, T) <= ARRIVE:
                         arrived = True
-                    elif settled and not corrected:
-                        # it stopped beside the target: nudge the mouse by the miss, once
-                        nx, ny = clamp(mx + (tx - r[0]), my + (ty - r[1]))
-                        if brain.is_safe(nx, ny, tracks, rx, ry):
-                            mx, my = nx, ny
-                            winapi.mouse_move(sx + mx, sy + my)
-                            corrected = True
-                            last = None
-                            nudged_from = r
-                            nudge_wait = time.perf_counter() + 0.15
-                            deadline = time.perf_counter() + 0.22
-                            time.sleep(0.03)
-                            continue
-                        break
-                    elif settled:
                         break
                     last = r
-                if arrived and time.perf_counter() >= min_click:
-                    break
-            time.sleep(0.008)
+            time.sleep(0.006)
+        if seen is not None and not corrected:
+            self._recent_err = 0.6 * self._recent_err + 0.4 * d_rx(seen, T)
+        elif corrected:
+            self._recent_err = max(self._recent_err, 0.5)
         self._log_swing({"t": round(time.time(), 3), "target": [round(tx), round(ty)],
                          "mouse": [round(mx), round(my)], "rx": round(rx, 1),
                          "pre": [round(pre[0]), round(pre[1])] if pre else None,
                          "reads": reads, "arrived": arrived, "corrected": corrected,
-                         "offset": [round(aimo.dx, 2), round(aimo.dy, 2)]})
+                         "map": [round(hmap.kx, 3), round(hmap.cx or 0, 1),
+                                 round(hmap.ky, 3), round(hmap.cy or 0, 1), hmap.n]})
         if not winapi.is_foreground(self._hwnd):
             return False, seen
-        # the ring stopped somewhere else and couldn't be fixed: don't waste the swing
-        if seen is not None and not arrived and d_rx(seen, T) > 0.6:
+        # the ring is somewhere else and couldn't be fixed: don't waste the swing
+        if seen is not None and not arrived and d_rx(seen, T) > 0.7:
             return False, seen
         # last check: never click with the ring on or near an indigo, including one that
         # popped up after we chose this target

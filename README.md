@@ -24,7 +24,7 @@ Propae Pummel is a 75-second round. Propaes pop out of a round floor and you hit
 | **1 / 5 / 10** | Plays that many rounds |
 | **Saddle (50k)** | Plays until a round scores 50,000+ (unlocks the **Propae Saddle K** in the Tix shop), up to 25 rounds |
 
-Between rounds it clicks **Play Again** for you (you can turn that off). The app shows a **top-down map** of the arena: every Propae with its value, red no-go zones around the −200s, the hammer ring, and a dashed line to the next target. It reads the score off the machine at the end of every round and keeps your best score and total Tix in **Your record**.
+It starts rounds for you: it presses **F** at the machine, and clicks **Play Again** between rounds (you can turn that off). The app shows a **top-down map** of the arena: every Propae with its value, red no-go zones around the −200s, the hammer ring, and a dashed line to the next target. It reads the score off the machine at the end of every round and keeps your best score and total Tix in **Your record**.
 
 ## Download and install
 
@@ -38,7 +38,7 @@ Between rounds it clicks **Play Again** for you (you can turn that off). The app
 
 1. Open Roblox and walk to a Propae Pummel machine in the Atlanthian Arcade (Entertainment District, bottom floor).
 2. Open **Propae Pummel Bot**, pick a goal, then press **Start** (or **F8**).
-3. Press **E** at the machine to start a round. The bot takes over as soon as the board appears.
+3. Press **F** at the machine to start a round. The bot takes over as soon as the board appears.
 4. Keep the Roblox window focused and leave the mouse alone while it plays. Press **F8** at any time to stop instantly.
 
 Your settings and history are saved in `%APPDATA%\PropaeBot\`.
@@ -49,7 +49,7 @@ Your settings and history are saved in `%APPDATA%\PropaeBot\`.
 - **Tells the effects apart.** Score pop-ups, *POW!* bursts, smoke and the hammer are bright or saturated; Propae bodies are muted. Blobs that look like *POW!* lettering are thrown out, and a "gold" blob that appears right where it just swung is ignored.
 - **Measures the board's shape every time.** The window's shape changes how round the floor looks, so the bot measures it instead of assuming it.
 - **Follows each Propae** from frame to frame, so it knows how long each one has been up and doesn't swing twice at one it already hit.
-- **Waits for the hammer before swinging.** In a live game the green ring shows up on screen 50-80 ms after the mouse moves. The bot moves the mouse onto the target, keeps looking until the ring has really arrived, and only then clicks. If the ring keeps stopping slightly beside the target, it learns that small offset (only from readings where the ring had clearly stopped). The **Aim** line in the app shows how it's doing.
+- **Aims the way the game really works.** During a round the game locks the mouse cursor to the middle of the window and moves the hammer by a scaled version of where the mouse is sent. The bot sends the mouse to the spot that puts the ring on the target, checks where the ring actually lands every few swings, and keeps re-learning that mapping, because it shifts a little between and during rounds. The **Aim** line in the app shows how it's doing.
 - **Chooses the best swing.** It scores every possible swing by the points under the hammer divided by the time to get there, and gives a bonus to Propaes that have been up a while (they sink soon). Any swing whose hammer could reach an indigo Propae is rejected; if a good target stands next to one, it aims slightly to the far side. Right before every click it looks once more, in case an indigo just popped up under the hammer.
 - **Plays like a human** (optional, on by default): curved, eased mouse flicks at varied speeds, small aim spread, varied click timing, now and then lets a +100 go, and short breaks between rounds with a longer one every few rounds.
 

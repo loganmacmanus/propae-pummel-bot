@@ -469,6 +469,41 @@ def quit_visible(img: np.ndarray) -> bool:
     return find_quit(img) is not None
 
 
+def find_play_prompt(img: np.ndarray) -> tuple[int, int] | None:
+    """The "[F] Play Propae Pummel" bubble shown when standing at a machine: a round blue
+    key badge with a dark purple bubble to its right. Only counted when the red-orange
+    PROPAE PUMMEL signs are in view too, so F is never pressed at some other machine."""
+    H, W = img.shape[:2]
+    step = 2
+    y0, y1, x0, x1 = int(0.3 * H), int(0.8 * H), int(0.25 * W), int(0.75 * W)
+    a = _bgr(img)[y0:y1:step, x0:x1:step].astype(np.int16)
+    b, g, r = a[..., 0], a[..., 1], a[..., 2]
+    badge = (abs(b - 199) < 35) & (abs(g - 129) < 35) & (abs(r - 51) < 35)
+    bubble = (abs(b - 104) < 22) & (abs(g - 57) < 20) & (abs(r - 51) < 20)
+    found = None
+    for comp in label(badge):
+        ys, xs = comp[:, 0], comp[:, 1]
+        w = (xs.max() - xs.min() + 1) * step
+        h = (ys.max() - ys.min() + 1) * step
+        if not (0.025 * H <= w <= 0.09 * H and 0.75 <= w / h <= 1.33):
+            continue
+        cy = int(ys.mean())
+        xr = xs.max() + 1
+        band = bubble[max(0, cy - h // (2 * step)):cy + h // (2 * step) + 1,
+                      xr:xr + int(4 * w / step)]
+        if band.size and band.mean() > 0.35:
+            found = (x0 + int(xs.mean() * step), y0 + cy * step)
+            break
+    if found is None:
+        return None
+    # the PROPAE PUMMEL signs (red-orange letters) must be in the upper part of the view
+    h_, s_, v_ = hsv(_bgr(img)[:int(0.45 * H):3, ::3])
+    sign = ((h_ <= 10) | (h_ >= 172)) & (s_ >= 140) & (v_ >= 160)
+    if sign.sum() * 9 < 0.0008 * H * W:
+        return None
+    return found
+
+
 # ----------------------------------------------------------------------------- score
 # 7-segment display above the board. Unlit segments glow dim red, so the "any red" mask
 # shows every digit's full 8 and gives stable digit boxes; lit = bright red.

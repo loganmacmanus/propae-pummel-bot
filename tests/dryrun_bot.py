@@ -1,30 +1,32 @@
 """Runs the real Bot loop against a recording in real time, with a fake window and mouse.
 
 The recorded game ignores our clicks, so the recorded hammer ring is painted out and a
-fake ring is drawn where our mouse put it LATENCY seconds ago (a live game shows the
-ring 50-80 ms after the mouse moves), shifted by a small OFFSET. That exercises the
-aiming: the bot must wait for the ring to arrive and may learn the offset. Also checks the state machine, vision speed, indigo safety and the score read.
+fake one is drawn the way the live game does it (measured with tools/probe.py):
+  - the cursor is locked to the window centre during a round;
+  - the ring sits at a linear function of where the mouse was last sent,
+    ring = K * mouse + C, drawn LATENCY seconds after the move.
+The test's K and C are deliberately a bit different from the bot's built-in defaults,
+so the bot has to learn them. Also checks the state machine, vision speed, indigo
+safety and the final score read.
 Run: python -m tests.dryrun_bot <video> [start_frame] [seconds]"""
 import math
 import queue
 import sys
+import tempfile
 import time
+from pathlib import Path
 
 import cv2
 import numpy as np
 
-import tempfile
-from pathlib import Path
-
+from propae_bot import aim
 from propae_bot import bot as botmod
-from propae_bot import config
-from propae_bot import vision, winapi
+from propae_bot import config, vision, winapi
 
-OFFSET = (14.0, -9.0)    # ring = mouse (LATENCY ago) + OFFSET, client pixels
-LATENCY = 0.07
-# OBS stretches Roblox's 1920x1017 game area to 1920x1080; undo that so the bot sees the
-# same shape it sees live.
-LIVE_HEIGHT = 1017
+LATENCY = 0.055
+CLIENT_H = 1017          # the live game area is 1920x1017; recordings have 63 extra rows
+K = (0.62, 0.66)         # test mapping (live measured: 0.647, 0.636)
+SHIFT = (18.0, -12.0)    # extra offset on top of the measured one, px
 
 
 def main(path, start=0, seconds=82.0):
@@ -36,36 +38,39 @@ def main(path, start=0, seconds=82.0):
         ok, f = cap.read()
         if not ok:
             break
-        if LIVE_HEIGHT and f.shape[0] == 1080:
-            f = cv2.resize(f, (f.shape[1], LIVE_HEIGHT), interpolation=cv2.INTER_AREA)
-        frames.append(f)
+        frames.append(f[:CLIENT_H] if CLIENT_H and f.shape[0] > CLIENT_H else f)
     h, w = frames[0].shape[:2]
     clicks = []
-    cursor = [w / 2, h / 2]
+    centre = (w // 2, h // 2)
     t0 = [None]
     alpha = np.full((h, w, 1), 255, np.uint8)
     board = None
     for f in frames[::30]:
         board = board or vision.find_board(f)
     rx = 0.10 * board.ax
+    # true mapping: measured centre offset, test slopes, plus SHIFT
+    r0x = board.cx + aim.CENTRE_OFFSET[0] * board.ax + SHIFT[0]
+    r0y = board.cy + aim.CENTRE_OFFSET[1] * board.ay + SHIFT[1]
+    CX, CY = r0x - K[0] * centre[0], r0y - K[1] * centre[1]
+    playing = [vision.quit_visible(f) and vision.find_play_again(f) is None
+               for f in frames[::10]]
+    trail = [(0.0, *centre)]   # (time, x, y) of every mouse move
 
-    trail = [(0.0, cursor[0], cursor[1])]   # (time, x, y) of every mouse move
-
-    def ring_pos(lag=LATENCY):
+    def mouse_at(lag):
         t = time.perf_counter() - lag
         x, y = trail[0][1], trail[0][2]
         for tt, xx, yy in trail:
             if tt > t:
                 break
             x, y = xx, yy
-        return x + OFFSET[0], y + OFFSET[1]
+        return x, y
+
+    def ring_pos(lag=LATENCY):
+        x, y = mouse_at(lag)
+        return K[0] * x + CX, K[1] * y + CY
 
     def idx():
         return min(len(frames) - 1, int((time.perf_counter() - t0[0]) * fps))
-
-    # is a round running in this frame? (precomputed every 10 frames: it changes rarely)
-    playing = [vision.quit_visible(f) and vision.find_play_again(f) is None
-               for f in frames[::10]]
 
     def grab(self, left, top, gw, gh):
         if t0[0] is None:
@@ -82,13 +87,12 @@ def main(path, start=0, seconds=82.0):
         return np.concatenate([f, alpha[top:top + gh, left:left + gw]], 2)
 
     def move(x, y):
-        cursor[0], cursor[1] = x, y
         trail.append((time.perf_counter(), x, y))
         if len(trail) > 400:
             del trail[:200]
 
     def button(down):
-        if down:  # the slam lands where the mouse points now
+        if down:  # the slam lands where the game puts the ring for the current mouse
             clicks.append((idx(), *ring_pos(lag=0.0)))
 
     config.DIR = Path(tempfile.mkdtemp(prefix='propae_dry_'))  # keep test logs out of APPDATA
@@ -99,7 +103,7 @@ def main(path, start=0, seconds=82.0):
     winapi.is_foreground = lambda hwnd: True
     winapi.mouse_move = move
     winapi.mouse_button = button
-    winapi.cursor_pos = lambda: (int(cursor[0]), int(cursor[1]))
+    winapi.cursor_pos = lambda: centre   # locked by the game during a round
     winapi.release_all_keys = lambda: None
 
     q = queue.Queue(maxsize=100000)
@@ -120,12 +124,12 @@ def main(path, start=0, seconds=82.0):
             errs.append(s.aim_error)
         last = s
     print(f"final: status={last.status} rounds={last.games_done} score={last.score} "
-          f"swings={last.swings} dodged={last.dodged}")
-    cal = b.cal
-    print(f"learned offset: ({cal.dx * rx:.1f}, {cal.dy * rx * 0.68:.1f}) px "
-          f"(true {OFFSET})   aim error at end: {errs[-1] if errs else 0:.2f} radii")
+          f"hits={last.hits} swings={last.swings} dodged={last.dodged}")
+    m = b.cal
+    print(f"learned map: x = {m.kx:.3f}*mouse + {m.cx:.1f}   y = {m.ky:.3f}*mouse + {m.cy:.1f}"
+          f"   (true {K[0]}*m + {CX:.1f}, {K[1]}*m + {CY:.1f})   aim error at end: "
+          f"{errs[-1] if errs else 0:.2f} radii")
 
-    # Did clicks land on Propaes, and never near an indigo?
     on_target = near_bad = 0
     worst = 1e9
     for fi, x, y in clicks:

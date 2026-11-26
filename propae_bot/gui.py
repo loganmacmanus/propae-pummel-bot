@@ -183,7 +183,7 @@ class App:
         steps = ("1.  Open Roblox in a window and go to the Propae\n"
                  "     Pummel machines in the Atlanthian Arcade.\n"
                  "2.  Press Start (or F8) here.\n"
-                 "3.  Press E at a machine to play. The bot takes over\n"
+                 "3.  Press F at a machine to play. The bot takes over\n"
                  "     when the board appears. Keep Roblox focused\n"
                  "     and don't touch the mouse while it plays.\n"
                  "4.  F8 stops instantly at any time.")

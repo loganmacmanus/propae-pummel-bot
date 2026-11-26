@@ -18,12 +18,12 @@ from . import winapi
 @dataclass
 class HumanProfile:
     enabled: bool = True
-    flick_speed: tuple[float, float] = (3000.0, 5000.0)  # px/s for swings
-    flick_min: float = 0.045        # shortest swing move, seconds
+    flick_speed: tuple[float, float] = (5000.0, 8000.0)  # px/s for swings
+    flick_min: float = 0.022        # shortest swing move, seconds
     aim_jitter: float = 0.10        # aim spread, in hammer-ring radii
     settle: tuple[float, float] = (0.030, 0.055)   # pause on target before clicking
     hold: tuple[float, float] = (0.016, 0.036)     # mouse button hold
-    gap: tuple[float, float] = (0.0, 0.05)         # extra pause after a swing
+    gap: tuple[float, float] = (0.0, 0.03)         # extra pause after a swing
     skip_low: float = 0.04          # sometimes ignore a +100 like people do
     break_every: tuple[int, int] = (4, 8)          # games between longer breaks
     break_secs: tuple[float, float] = (15.0, 45.0)
@@ -46,9 +46,11 @@ class Humanizer:
     def skip(self, value: int) -> bool:
         return self.p.enabled and value <= 100 and self.rng.random() < self.p.skip_low
 
-    def flick(self, x: float, y: float, should_stop=lambda: False) -> bool:
-        """Quick move to (x, y) in screen pixels. Returns False if interrupted."""
-        sx, sy = winapi.cursor_pos()
+    def flick(self, x: float, y: float, start=None, should_stop=lambda: False) -> bool:
+        """Quick move to (x, y) in screen pixels, from `start` (the game locks the real
+        cursor to the window centre, so the caller passes where it last sent the mouse).
+        Returns False if interrupted."""
+        sx, sy = start if start is not None else winapi.cursor_pos()
         dist = math.hypot(x - sx, y - sy)
         if self.p.enabled and dist > 4:
             dur = max(self.p.flick_min, dist / self.rng.uniform(*self.p.flick_speed))
