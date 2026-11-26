@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import collections
+import json
 import math
 import queue
 import random
@@ -12,8 +13,8 @@ from dataclasses import dataclass, field
 import mss
 import numpy as np
 
-from . import winapi
-from .aim import AimCalibration
+from . import config, winapi
+from .aim import AimOffset
 from .brain import Brain
 from .human import Humanizer, HumanProfile
 from .tracker import Tracker
@@ -71,7 +72,8 @@ class Bot(threading.Thread):
         self.games_done = 0
         self.best = 0
         self.snap = Snapshot(running=True, games_total=self.max_games)
-        self.cal = AimCalibration()   # learned on the first swings, kept across rounds
+        self.cal = AimOffset()   # small learned aim offset, kept across rounds
+        self._swings_log: list = []
         self._hwnd = None
         self._stats: dict = {}
 
@@ -291,7 +293,8 @@ class Bot(threading.Thread):
             # outcome of earlier swings: a Propae that vanished right after a swing = hit
             fin = tracker.finished
             for t in fin[seen_finished:]:
-                if t.swings and 0 <= t.last - t.swung_at < 0.6:
+                # a hit: the ring was on it at the click and it was gone right after
+                if t.swings and t.covered and 0 <= t.last - t.swung_at < 0.4:
                     hits += 1
                     if t.kind == "king":
                         kings += 1
@@ -302,7 +305,7 @@ class Bot(threading.Thread):
 
             if fg:
                 cx, cy = winapi.cursor_pos()
-                here = ring_seen or cal.ring_for(cx - sx, cy - sy)
+                here = ring_seen or cal.ring_for(cx - sx, cy - sy, rx, ry)
                 aim = brain.choose(tracks, t_cap, here, rx, ry)
                 if aim is not None:
                     main = next(t for t in tracks if t.id == aim.main)
@@ -316,7 +319,7 @@ class Bot(threading.Thread):
                         aim_shown = (jx, jy)
                         clicked, landed = self._swing(cal, jx, jy, rx, ry, sx, sy, W, H,
                                                       grab_ring, board, tracks, brain,
-                                                      fresh_bad)
+                                                      fresh_bad, ring_seen)
                         if self.stopping:
                             break
                         if landed is not None:
@@ -328,10 +331,14 @@ class Bot(threading.Thread):
                             brain.note_swing(jx, jy, t_sw)
                             swings += 1
                             ids = set(aim.targets)
+                            spot = landed or (jx, jy)
                             for t in tracks:
                                 if t.id in ids:
                                     t.swings += 1
                                     t.swung_at = t_sw
+                                    # did the ring really sit on it when we clicked?
+                                    t.covered = math.hypot((t.x - spot[0]) / rx,
+                                                           (t.y - spot[1]) / ry) < 0.9
                             gap = self.human.after_swing()
                             if gap:
                                 winapi.precise_sleep_until(time.perf_counter() + gap)
@@ -350,59 +357,116 @@ class Bot(threading.Thread):
                            aim=nb(*aim_shown) if aim_shown else None,
                            aim_error=aim_err)
         winapi.release_all_keys()
+        self._flush_swing_log()
         self._stats = {"hits": hits, "swings": swings, "dodged": len(dodged), "kings": kings}
         return not self.stopping
 
-    def _swing(self, cal: AimCalibration, tx, ty, rx, ry, sx, sy, W, H, grab_ring,
-               board: Board, tracks, brain, fresh_bad) -> tuple[bool, tuple | None]:
+    def _swing(self, aimo: AimOffset, tx, ty, rx, ry, sx, sy, W, H, grab_ring,
+               board: Board, tracks, brain, fresh_bad, pre) -> tuple[bool, tuple | None]:
         """Put the ring on (tx, ty) (capture coordinates) and click.
-        Moves the mouse, looks where the ring actually landed, corrects once if it is off,
-        and teaches the calibration. Returns (clicked, ring position seen)."""
+
+        In a live game the ring shows up on screen 50-80 ms after the mouse moves, so the
+        bot moves the mouse, then keeps looking until the ring has really arrived (or has
+        settled somewhere) before clicking. `pre` is where the ring was before the move:
+        a ring still seen there is an old picture, not a landing spot.
+        Returns (clicked, ring position seen)."""
 
         def clamp(x, y):  # never send the mouse outside the floor area we captured
             return min(max(x, 2), W - 3), min(max(y, 2), H - 3)
 
-        mx, my = clamp(*cal.mouse_for(tx, ty))
+        def d_rx(a_, b_):
+            return math.hypot((a_[0] - b_[0]) / rx, (a_[1] - b_[1]) / ry)
+
+        T = (tx, ty)
+        mx, my = clamp(*aimo.mouse_for(tx, ty, rx, ry))
         if not self.human.flick(sx + mx, sy + my, should_stop=lambda: self.stopping):
             return False, None
-        # the ring follows the mouse within ~2-3 frames; wait, then look where it went
-        learning = cal.n < 10
-        winapi.precise_sleep_until(time.perf_counter() + max(0.035, self.human.settle()))
-        half = max(3.2 * rx, 0.25 * board.ax)
-        seen = grab_ring(tx, ty, half)
-        if seen is not None and learning:
-            # while learning, make sure the ring has stopped before trusting the sample
-            time.sleep(0.016)
-            again = grab_ring(tx, ty, half)
-            if again is not None and math.hypot(again[0] - seen[0], again[1] - seen[1]) > 0.2 * rx:
-                time.sleep(0.03)
-                again = grab_ring(tx, ty, half) or again
-            seen = again or seen
-        if seen is not None:
-            cal.add(mx, my, seen[0], seen[1])
-            if math.hypot((seen[0] - tx) / rx, (seen[1] - ty) / ry) > 0.3:
-                nx, ny = clamp(*cal.mouse_for(tx, ty))
-                if brain.is_safe(*cal.ring_for(nx, ny), tracks, rx, ry):
-                    winapi.mouse_move(sx + nx, sy + ny)
-                    time.sleep(0.035)
-                    seen = grab_ring(tx, ty, half) or seen
+        t0 = time.perf_counter()
+        min_click = t0 + max(0.03, self.human.settle())
+        deadline = t0 + 0.26
+        half = max(2.6 * rx, 0.22 * board.ax)
+        far_move = pre is not None and d_rx(T, pre) > 0.6
+        seen = last = nudged_from = None
+        nudge_wait = 0.0
+        arrived = corrected = False
+        reads = []
+        while time.perf_counter() < deadline and not self.stopping:
+            r = grab_ring(tx, ty, half)
+            t_r = time.perf_counter() - t0
+            if r is not None:
+                reads.append((round(1000 * t_r), round(r[0] - tx), round(r[1] - ty)))
+                # an old picture: still where it was before the move (or before the nudge)
+                stale = (far_move and d_rx(r, pre) < 0.25) or                     (nudged_from is not None and d_rx(r, nudged_from) < 0.08 and
+                     time.perf_counter() < nudge_wait)
+                if not stale:
+                    seen = r
+                    off = d_rx(r, T)
+                    settled = last is not None and d_rx(r, last) < 0.06 and t_r > 0.05
+                    if settled:
+                        aimo.add(mx, my, r[0], r[1], rx, ry)
+                    if off <= 0.3 and (settled or t_r > 0.03):
+                        arrived = True
+                    elif settled and not corrected:
+                        # it stopped beside the target: nudge the mouse by the miss, once
+                        nx, ny = clamp(mx + (tx - r[0]), my + (ty - r[1]))
+                        if brain.is_safe(nx, ny, tracks, rx, ry):
+                            mx, my = nx, ny
+                            winapi.mouse_move(sx + mx, sy + my)
+                            corrected = True
+                            last = None
+                            nudged_from = r
+                            nudge_wait = time.perf_counter() + 0.15
+                            deadline = time.perf_counter() + 0.22
+                            time.sleep(0.03)
+                            continue
+                        break
+                    elif settled:
+                        break
+                    last = r
+                if arrived and time.perf_counter() >= min_click:
+                    break
+            time.sleep(0.008)
+        self._log_swing({"t": round(time.time(), 3), "target": [round(tx), round(ty)],
+                         "mouse": [round(mx), round(my)], "rx": round(rx, 1),
+                         "pre": [round(pre[0]), round(pre[1])] if pre else None,
+                         "reads": reads, "arrived": arrived, "corrected": corrected,
+                         "offset": [round(aimo.dx, 2), round(aimo.dy, 2)]})
         if not winapi.is_foreground(self._hwnd):
+            return False, seen
+        # the ring stopped somewhere else and couldn't be fixed: don't waste the swing
+        if seen is not None and not arrived and d_rx(seen, T) > 0.6:
             return False, seen
         # last check: never click with the ring on or near an indigo, including one that
         # popped up after we chose this target
-        if seen is None:
-            seen_or_target = (tx, ty)
-        else:
-            seen_or_target = seen
-        if not brain.is_safe(*seen_or_target, tracks, rx, ry):
+        spot = seen or T
+        if not brain.is_safe(*spot, tracks, rx, ry):
             return False, seen
         for bx_, by_, bw_ in fresh_bad:
             pad = 0.5 * bw_ / rx
-            if math.hypot((seen_or_target[0] - bx_) / rx,
-                          (seen_or_target[1] - by_) / ry) < brain.p.safety + pad:
+            if math.hypot((spot[0] - bx_) / rx, (spot[1] - by_) / ry) < brain.p.safety + pad:
                 return False, seen
         self.human.click()
         return True, seen
+
+    def _log_swing(self, entry: dict) -> None:
+        """Per-swing timing log (mouse, ring readings, landing) for tuning from live runs.
+        Written to %APPDATA%\\PropaeBot\\swings.jsonl at the end of each round."""
+        self._swings_log.append(entry)
+
+    def _flush_swing_log(self) -> None:
+        if not self._swings_log:
+            return
+        try:
+            config.DIR.mkdir(parents=True, exist_ok=True)
+            path = config.DIR / "swings.jsonl"
+            if path.exists() and path.stat().st_size > 3_000_000:
+                path.unlink()
+            with path.open("a", encoding="utf-8") as f:
+                for e in self._swings_log:
+                    f.write(json.dumps(e) + "\n")
+        except OSError:
+            pass
+        self._swings_log = []
 
     def _game_over(self, rect, board: Board | None) -> None:
         """Read the final score from the machine's display and record the round."""

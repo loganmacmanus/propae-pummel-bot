@@ -1,11 +1,12 @@
-"""Closed-loop aiming.
+"""Aiming: where to put the mouse so the hammer ring lands on a target.
 
-Where the hammer ring lands for a given mouse position depends on things we can't see
-from inside the app (window borders, Windows display scaling, how Roblox maps the mouse
-onto the floor). So after every move we look at where the green ring actually went and
-learn the mapping: ring = k * mouse + c, per axis, fitted to recent moves. To put the
-ring on a target we invert that. Until there are enough moves, k = 1 and c is the median
-offset seen so far.
+The ring sits where the mouse points on the floor, so the mouse goes straight to the
+target. The only thing learned is a small constant offset, and only from rock-solid
+evidence: the ring was seen standing still (two reads in a row, well after the move) at
+a spot clearly different from where it was before the move. Readings taken while the
+ring is still travelling are never used - in a live game the ring shows up on screen
+50-80 ms after the mouse moves, and learning from those readings (v1.1.0) sent the aim
+off to one side.
 """
 from __future__ import annotations
 
@@ -14,44 +15,33 @@ import collections
 import numpy as np
 
 
-class AimCalibration:
-    def __init__(self, keep: int = 40):
+class AimOffset:
+    def __init__(self, keep: int = 15, limit: float = 1.0):
         self.samples: collections.deque = collections.deque(maxlen=keep)
-        self.kx = self.ky = 1.0
-        self.cx = self.cy = 0.0
+        self.limit = limit   # never trust an offset bigger than this many ring radii
+        self.dx = self.dy = 0.0
 
-    def add(self, mouse_x: float, mouse_y: float, ring_x: float, ring_y: float) -> None:
-        self.samples.append((mouse_x, mouse_y, ring_x, ring_y))
-        self._fit()
-
-    def _fit(self) -> None:
-        s = np.array(self.samples, dtype=np.float64)
-        mx, my, rx, ry = s[:, 0], s[:, 1], s[:, 2], s[:, 3]
-        if len(s) < 6 or np.ptp(mx) < 80 or np.ptp(my) < 60:
-            self.kx = self.ky = 1.0
-            self.cx = float(np.median(rx - mx))
-            self.cy = float(np.median(ry - my))
+    def add(self, mouse_x, mouse_y, ring_x, ring_y, rx, ry) -> None:
+        """A settled ring position for a known mouse position."""
+        self.samples.append(((ring_x - mouse_x) / rx, (ring_y - mouse_y) / ry))
+        if len(self.samples) < 5:
             return
-        for m, r, axis in ((mx, rx, "x"), (my, ry, "y")):
-            k, c = np.polyfit(m, r, 1)
-            res = r - (k * m + c)
-            ok = np.abs(res) <= max(4.0, 2.5 * np.median(np.abs(res)))  # drop outliers
-            if ok.sum() >= 4:
-                k, c = np.polyfit(m[ok], r[ok], 1)
-            k = float(np.clip(k, 0.6, 1.6))
-            if axis == "x":
-                self.kx, self.cx = k, float(c)
-            else:
-                self.ky, self.cy = k, float(c)
+        s = np.array(self.samples)
+        med = np.median(s, axis=0)
+        spread = np.median(np.abs(s - med), axis=0)
+        # only shift the aim for a consistent offset; noise stays at zero
+        if (spread < 0.25).all() and np.hypot(*med) > 0.15:
+            self.dx = float(np.clip(med[0], -self.limit, self.limit))
+            self.dy = float(np.clip(med[1], -self.limit, self.limit))
+        elif np.hypot(*med) <= 0.15:
+            self.dx = self.dy = 0.0
 
-    def mouse_for(self, ring_x: float, ring_y: float) -> tuple[float, float]:
-        """Mouse position (same coordinates as the samples) that puts the ring here."""
-        return (ring_x - self.cx) / self.kx, (ring_y - self.cy) / self.ky
+    def mouse_for(self, x, y, rx, ry) -> tuple[float, float]:
+        return x - self.dx * rx, y - self.dy * ry
+
+    def ring_for(self, mx, my, rx, ry) -> tuple[float, float]:
+        return mx + self.dx * rx, my + self.dy * ry
 
     @property
     def n(self) -> int:
         return len(self.samples)
-
-    def ring_for(self, mouse_x: float, mouse_y: float) -> tuple[float, float]:
-        """Where the ring should be for this mouse position."""
-        return self.kx * mouse_x + self.cx, self.ky * mouse_y + self.cy

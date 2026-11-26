@@ -1,9 +1,9 @@
 """Runs the real Bot loop against a recording in real time, with a fake window and mouse.
 
 The recorded game ignores our clicks, so the recorded hammer ring is painted out and a
-fake ring is drawn where our mouse would put it, shifted by a deliberate OFFSET and
-SCALE. That exercises the closed-loop aiming: the bot has to discover the offset by
-itself. Also checks the state machine, vision speed, indigo safety and the score read.
+fake ring is drawn where our mouse put it LATENCY seconds ago (a live game shows the
+ring 50-80 ms after the mouse moves), shifted by a small OFFSET. That exercises the
+aiming: the bot must wait for the ring to arrive and may learn the offset. Also checks the state machine, vision speed, indigo safety and the score read.
 Run: python -m tests.dryrun_bot <video> [start_frame] [seconds]"""
 import math
 import queue
@@ -13,11 +13,18 @@ import time
 import cv2
 import numpy as np
 
+import tempfile
+from pathlib import Path
+
 from propae_bot import bot as botmod
+from propae_bot import config
 from propae_bot import vision, winapi
 
-OFFSET = (35.0, -60.0)   # ring = mouse * SCALE + OFFSET (client pixels)
-SCALE = 1.04
+OFFSET = (14.0, -9.0)    # ring = mouse (LATENCY ago) + OFFSET, client pixels
+LATENCY = 0.07
+# OBS stretches Roblox's 1920x1017 game area to 1920x1080; undo that so the bot sees the
+# same shape it sees live.
+LIVE_HEIGHT = 1017
 
 
 def main(path, start=0, seconds=82.0):
@@ -29,6 +36,8 @@ def main(path, start=0, seconds=82.0):
         ok, f = cap.read()
         if not ok:
             break
+        if LIVE_HEIGHT and f.shape[0] == 1080:
+            f = cv2.resize(f, (f.shape[1], LIVE_HEIGHT), interpolation=cv2.INTER_AREA)
         frames.append(f)
     h, w = frames[0].shape[:2]
     clicks = []
@@ -40,8 +49,16 @@ def main(path, start=0, seconds=82.0):
         board = board or vision.find_board(f)
     rx = 0.10 * board.ax
 
-    def ring_pos():
-        return cursor[0] * SCALE + OFFSET[0], cursor[1] * SCALE + OFFSET[1]
+    trail = [(0.0, cursor[0], cursor[1])]   # (time, x, y) of every mouse move
+
+    def ring_pos(lag=LATENCY):
+        t = time.perf_counter() - lag
+        x, y = trail[0][1], trail[0][2]
+        for tt, xx, yy in trail:
+            if tt > t:
+                break
+            x, y = xx, yy
+        return x + OFFSET[0], y + OFFSET[1]
 
     def idx():
         return min(len(frames) - 1, int((time.perf_counter() - t0[0]) * fps))
@@ -66,11 +83,15 @@ def main(path, start=0, seconds=82.0):
 
     def move(x, y):
         cursor[0], cursor[1] = x, y
+        trail.append((time.perf_counter(), x, y))
+        if len(trail) > 400:
+            del trail[:200]
 
     def button(down):
-        if down:
-            clicks.append((idx(), *ring_pos()))
+        if down:  # the slam lands where the mouse points now
+            clicks.append((idx(), *ring_pos(lag=0.0)))
 
+    config.DIR = Path(tempfile.mkdtemp(prefix='propae_dry_'))  # keep test logs out of APPDATA
     botmod.Bot._grab = grab
     winapi.find_roblox = lambda: 1
     winapi.client_rect = lambda hwnd: (0, 0, w, h)
@@ -101,9 +122,8 @@ def main(path, start=0, seconds=82.0):
     print(f"final: status={last.status} rounds={last.games_done} score={last.score} "
           f"swings={last.swings} dodged={last.dodged}")
     cal = b.cal
-    print(f"learned mapping: x = {cal.kx:.3f}*mouse + {cal.cx:.1f}, "
-          f"y = {cal.ky:.3f}*mouse + {cal.cy:.1f}  (true scale {SCALE}, offset {OFFSET} "
-          f"before the capture shift)   aim error at end: {errs[-1] if errs else 0:.2f} radii")
+    print(f"learned offset: ({cal.dx * rx:.1f}, {cal.dy * rx * 0.68:.1f}) px "
+          f"(true {OFFSET})   aim error at end: {errs[-1] if errs else 0:.2f} radii")
 
     # Did clicks land on Propaes, and never near an indigo?
     on_target = near_bad = 0

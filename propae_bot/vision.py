@@ -149,9 +149,10 @@ def _fit_circle(x: np.ndarray, y: np.ndarray) -> tuple[float, float, float]:
 
 
 def find_board(img: np.ndarray) -> Board | None:
-    """Find the glowing cyan rim of the game floor. The camera angle is fixed, so the rim
-    is an ellipse with a known height/width ratio: squash y by that ratio and it becomes a
-    circle, which can be fitted even when the hammer or Propaes hide parts of the rim.
+    """Find the glowing cyan rim of the game floor. Seen from the fixed camera the rim is
+    an ellipse; squash y by its height/width ratio and it becomes a circle, which can be
+    fitted even when the hammer or Propaes hide parts of the rim. The ratio depends on
+    the window's shape (and recordings are stretched), so it is measured each time.
     In the arcade (not playing) the machines are small, so a minimum size also tells us
     a game view is open."""
     H, W = img.shape[:2]
@@ -163,40 +164,52 @@ def find_board(img: np.ndarray) -> Board | None:
     if not comps:
         return None
     comps.sort(key=len, reverse=True)
-    pts = [(c[:, 1].astype(np.float64) * step, c[:, 0].astype(np.float64) * step / RIM_RATIO)
+    raw = [(c[:, 1].astype(np.float64) * step, c[:, 0].astype(np.float64) * step)
            for c in comps]
+    q0 = RIM_RATIO
+    pts = [(x, y / q0) for x, y in raw]
     best = None
     for seed in range(min(3, len(comps))):
         xs, ys = pts[seed]
         if xs.max() - xs.min() < 0.12 * W:
             continue
         cx, cy, R = _fit_circle(xs, ys)
+        keep = []
         for _ in range(2):  # add every piece that lies on the same circle, refit
             keep = [i for i, (px, py) in enumerate(pts)
-                    if abs(np.hypot(px - cx, py - cy) - R).mean() < 0.035 * R]
+                    if abs(np.hypot(px - cx, py - cy) - R).mean() < 0.045 * R]
             if not keep:
                 break
             X = np.concatenate([pts[i][0] for i in keep])
             Y = np.concatenate([pts[i][1] for i in keep])
             cx, cy, R = _fit_circle(X, Y)
-        support = sum(len(comps[i]) for i in keep) if keep else 0
-        if R < 0.18 * W or R > 0.45 * W:
+        if not keep or R < 0.18 * W or R > 0.45 * W:
             continue
         # the support must go round a good part of the rim, not one short arc
-        ang = np.arctan2(Y - cy, X - cx) if keep else np.array([0.0])
+        ang = np.arctan2(Y - cy, X - cx)
         spread = len(np.unique(np.floor((ang + np.pi) / (np.pi / 8))))
         if spread < 7:
             continue
-        if best is None or support > best[3]:
-            best = (cx, cy * RIM_RATIO, R, support)
+        support = sum(len(comps[i]) for i in keep)
+        if best is None or support > best[0]:
+            best = (support, keep)
     if best is None:
         return None
-    cx, cy, R, _ = best
+    keep = best[1]
+    Xr = np.concatenate([raw[i][0] for i in keep])
+    Yr = np.concatenate([raw[i][1] for i in keep])
+    fit = None
+    for q in np.arange(0.56, 0.78, 0.01):  # measure the ellipse's height/width ratio
+        cx, cy, R = _fit_circle(Xr, Yr / q)
+        res = np.abs(np.hypot(Xr - cx, Yr / q - cy) - R).mean() / R
+        if fit is None or res < fit[0]:
+            fit = (res, q, cx, cy * q, R)
+    _, q, cx, cy, R = fit
     # fitted line runs along the middle of the rim; the floor starts just inside it
-    return Board(cx=cx, cy=cy, ax=R * 0.975, ay=R * RIM_RATIO * 0.968)
+    return Board(cx=cx, cy=cy, ax=R * 0.975, ay=R * q * 0.968)
 
 
-RIM_RATIO = 0.68  # rim height / width (mid-line), measured in two recordings
+RIM_RATIO = 0.66  # starting guess for rim height / width (measured per image)
 
 
 # ----------------------------------------------------------------------------- pixels
@@ -464,9 +477,11 @@ _SEGS = {  # (u, v) inside the digit box before slant: a b c d e f g
     "e": (0.12, 0.72), "f": (0.12, 0.28), "g": (0.50, 0.50)}
 _DIGITS = {"abcdef": 0, "bc": 1, "abdeg": 2, "abcdg": 3, "bcfg": 4, "acdfg": 5,
            "acdefg": 6, "abc": 7, "abcdefg": 8, "abcdfg": 9, "abcf": 7, "bcf": 1}
-SLANT = 0.06  # horizontal lean of the digits, as a fraction of their height
-PITCH = 0.884  # digit spacing / digit height
-DIGIT_W = 0.62  # digit width / digit height
+SLANT = 0.0078  # horizontal lean of the digits, as a fraction of the board half-width
+# Horizontal sizes come from the board's width (vertical sizes from the digits' own
+# height), so a shorter or wider window doesn't throw the boxes off.
+PITCH = 0.1149    # digit spacing / board half-width
+DIGIT_W = 0.090   # digit width / board half-width (a lit "0" is ~43 px at ax 477)
 
 
 def _runs(v: np.ndarray) -> list[tuple[int, int]]:
@@ -509,8 +524,8 @@ def read_score(img: np.ndarray, board: Board) -> int | None:
         return None
     e_ = merged[-1][1]
     h = ry1 - ry0
-    wd, pitch = DIGIT_W * h, PITCH * h
-    if cols[max(0, int(e_ - wd)):e_].sum() < 0.35 * h:  # the last digit must be a "0"
+    wd, pitch = DIGIT_W * board.ax, PITCH * board.ax
+    if cols[max(0, int(e_ - wd)):e_].sum() < 0.55 * wd:  # the last digit must be a "0"
         return None
     digits = [(int(e_ - wd - k * pitch), int(e_ - k * pitch)) for k in range(5, -1, -1)]
     if digits[0][0] < 0:
@@ -519,10 +534,11 @@ def read_score(img: np.ndarray, board: Board) -> int | None:
     out = 0
     for s, e in digits:
         w = e - s
-        inner = w - SLANT * h
+        lean = SLANT * board.ax
+        inner = w - lean
         on = ""
         for name, (u, v) in _SEGS.items():
-            x = int(s + inner * u + SLANT * h * (1 - v))
+            x = int(s + inner * u + lean * (1 - v))
             y = int(ry0 + v * h)
             if name in "adg":   # horizontal bar: look along a short vertical line
                 dx, dy = 2, max(2, int(0.07 * h))
