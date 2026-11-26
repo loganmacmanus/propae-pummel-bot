@@ -17,7 +17,7 @@ Propae Pummel is a 75-second round. Propaes pop out of a round floor and you hit
 | Gold | +200 → +1,000 | Goes for it early: gold hits in a row pay more, and every 4th one spawns the King |
 | Light blue | +750 | Hits it first when it can |
 | **Indigo (dark blue)** | **−200** | **Never hits it**, and keeps the hammer well away from it |
-| King (crowned, in the middle) | Big hammer | Goes for it right away, then sweeps up several Propaes per swing |
+| King (crowned, in the middle) | +200 → +1,000, then the big hammer | Appears after 4 gold hits. The bot locks onto it and hits it back to back (hitting anything else resets its chain) until the hammer turns huge for ~10 s, then sweeps up whole groups per swing. No −200 Propaes appear during the big hammer |
 
 | Goal | What happens |
 |---|---|
@@ -40,6 +40,8 @@ It starts rounds for you: it presses **F** at the machine, and clicks **Play Aga
 2. Open **Propae Pummel Bot**, pick a goal, then press **Start** (or **F8**).
 3. Press **F** at the machine to start a round. The bot takes over as soon as the board appears.
 4. Keep the Roblox window focused and leave the mouse alone while it plays. Press **F8** at any time to stop instantly.
+
+If Roblox disconnects (for example the 20-minute idle kick), the bot notices the dialog and stops.
 
 Your settings and history are saved in `%APPDATA%\PropaeBot\`.
 

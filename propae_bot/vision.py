@@ -589,3 +589,14 @@ def read_score(img: np.ndarray, board: Board) -> int | None:
     if out % 50:
         return None
     return out
+
+
+def disconnected(img: np.ndarray) -> bool:
+    """Roblox's "Disconnected" dialog (idle kick, lost connection): a flat dark-grey box in
+    the middle of the screen with a white Reconnect button, over a blurred game."""
+    H, W = img.shape[:2]
+    a = _bgr(img)[int(0.36 * H):int(0.64 * H):2, int(0.39 * W):int(0.61 * W):2].astype(np.int16)
+    b, g, r = a[..., 0], a[..., 1], a[..., 2]
+    grey = (abs(b - g) < 6) & (abs(g - r) < 6) & (b > 45) & (b < 75)
+    white = (b > 225) & (g > 225) & (r > 225)
+    return grey.mean() > 0.45 and 0.01 < white.mean() < 0.2

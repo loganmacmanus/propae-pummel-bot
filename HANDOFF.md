@@ -152,7 +152,7 @@ Each saddle costs 1000 Tix in the shop once it's unlocked. You can also buy Tix 
 
 ## 8. Propae Pummel bot (built 2026-11-25)
 
-Repo: https://github.com/loganmacmanus/propae-pummel-bot (private) · Release: v1.3.0 (`PropaeBot.exe`)
+Repo: https://github.com/loganmacmanus/propae-pummel-bot (private) · Release: v1.4.0 (`PropaeBot.exe`)
 
 | Item | State |
 |---|---|
@@ -165,6 +165,8 @@ Repo: https://github.com/loganmacmanus/propae-pummel-bot (private) · Release: v
 | Live test v1.2.0 (owner) | Hesitated, barely swung: the ring stopped 100+ px short of the mouse and the bot waited for it |
 | Live probe (`tools/probe.py`) | **The key finding:** during a round the game locks the cursor to the window centre and puts the ring at a linear function of where the mouse was sent: ring = 0.647*mx + 322, 0.636*my + 362 (client px), 50-55 ms later, last move wins. The offset shifts ~100 px between rounds and creeps within a round |
 | v1.3.0 live rounds (run by Claude via `tools/live_round.py`) | 23,150 / 24,300 / 27,750 / 25,700. Owner's own round: 37,050. Saddle needs 50,000 |
+| v1.4.0 (King lock + big-hammer sweep) live rounds | 27,350 (no lock yet) / 30,050 / 36,150 / then unchanged: 39,800 / 32,100 / 35,800 (avg ~36k) |
+| Open experiment | King clicks every 0.35 s instead of 0.1 s (`python -m tools.live_round <dir> king_retry=0.35`). King runs took 2-6.5 s / 8-26 swings at 0.1 s; the owner landed 4 King hits in ~1.2 s clicking every ~0.4 s, so spam may be slowing the hammer. Not run yet: Roblox idle-disconnected (20 min) during a pause |
 
 What went wrong in the v1.0.0 live test, and the fix:
 1. **"Multiple games" / slow / clicks off the board.** A blue icon in Roblox's player list (right edge) passed the Play Again check, so every 0.5 s the bot "ended the round", paused like a human between rounds (sometimes 15-45 s) and then clicked the player list. Fix: the buttons must be solid discs of button size, Play Again straight above Quit (same size, 2.3-4.2 diameters higher), seen twice in a row.
@@ -185,7 +187,14 @@ Facts measured from the recording (1920×1080):
 - Round start: press **F** at the machine (₺250). Round end: blue **Play Again (₺250)** button appears above red **[Q] Quit** in a panel at the right edge.
 - The cursor is hidden during play; the ring is the cursor.
 
-Ideas for getting from ~26k to 50k (not tried yet):
+**King and big hammer (owner's tip, confirmed in recordings and live):**
+- 4 gold hits spawn the King at a fixed spot: (+0.03, -0.24) board half-widths/heights from the floor centre. Aim there, not at its body.
+- It must be hit about 5 times *back to back* (+200, +300, +400, +500, +1,000). Hitting anything else in between resets the chain, and the King sinks after a few seconds. The wiki's "+200..+1,000 gold" values are these King hits.
+- Then the hammer ring grows ~3x (0.10 -> 0.24-0.33 of the board half-width) for about 10-11 s. **No -200 Propaes spawn during it**, so the keep-out is dropped and the ring is centred on groups.
+- `brain.py`: King lock (keeps hitting the King's spot every 0.1 s, even while the hammer hides it, until it's gone for 0.8 s or the big hammer starts; max 20 swings). Big hammer detected from ring size with 2-read hysteresis.
+- Live: before the King lock 23-30k; with it 36,150 then 39,800 (3 Kings, 3 big hammers, ~25 s of sweeping).
+
+Ideas for getting further (not tried yet):
 - Find out whether the hammer ignores clicks during its slam animation (a cooldown). If so, clicking faster than that is wasted; time clicks to the cooldown instead.
 - Log, per swing, whether the score went up (read the display more often) to measure real hit rate per target kind and distance.
 - Prefer close targets more strongly; most Propaes are only up ~1 s.

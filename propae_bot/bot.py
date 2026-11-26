@@ -18,7 +18,7 @@ from .aim import SETTLE, HammerMap
 from .brain import Brain
 from .human import Humanizer, HumanProfile
 from .tracker import Tracker
-from .vision import (Board, end_buttons, find_board, find_indigo, find_play_again,
+from .vision import (Board, disconnected, end_buttons, find_board, find_indigo, find_play_again,
                      find_play_prompt, find_propaes, find_ring, quit_visible, read_score)
 
 SADDLE_SCORE = 50_000
@@ -156,6 +156,9 @@ class Bot(threading.Thread):
                 self._sleep(0.5)
                 continue
             img = self._grab(*rect)
+            if disconnected(img):
+                self._lost_connection()
+                break
             pa = find_play_again(img)
             board = find_board(img)
             if pa is not None:
@@ -204,6 +207,13 @@ class Bot(threading.Thread):
                 self.log("All rounds finished.")
             self._emit(status="Done", detail=f"Played {self.games_done} round(s). {done}")
 
+    def _lost_connection(self) -> None:
+        self.log("Roblox shows 'Disconnected' (idle kick or lost connection) - stopping.")
+        self._emit(status="Roblox disconnected",
+                   detail="Reconnect in Roblox, go back to a Propae Pummel machine, then "
+                          "press Start again.")
+        self._stop.set()
+
     def _steady_board(self, rect) -> Board | None:
         """Median of a few board reads: the hammer or a Propae can hide part of the rim."""
         boards = []
@@ -241,7 +251,7 @@ class Bot(threading.Thread):
             mx_, my_ = cal.mouse_for(x + left, y + top)
             return margin <= mx_ <= cw - margin and margin <= my_ <= ch - margin
         rx, ry = 0.10 * board.ax, 0.10 * board.ay   # hammer ring size until we see it
-        normal_rx = None
+        big_votes = -2
         ring_seen = None
         self.log(f"Round {self.games_done + 1}: playing.")
         self._emit(status="Playing", detail="", score=0, hits=0, swings=0, dodged=0, kings=0,
@@ -296,7 +306,11 @@ class Bot(threading.Thread):
             # end of round / left the machine? (full screenshot, ~3x a second)
             if now - last_panel > 0.35:
                 last_panel = now
-                quit_btn, again_btn = end_buttons(self._grab(*rect))
+                full = self._grab(*rect)
+                if disconnected(full):
+                    self._lost_connection()
+                    return False
+                quit_btn, again_btn = end_buttons(full)
                 if again_btn is not None:
                     end_seen += 1
                     if end_seen >= 2:   # seen twice in a row: the round really ended
@@ -324,8 +338,11 @@ class Bot(threading.Thread):
                 if ring is not None and ring.rx > 0.04 * board.ax:
                     rx, ry = ring.rx, ring.ry
                     ring_seen = (ring.x, ring.y)
-                    if normal_rx is None or rx < normal_rx:
-                        normal_rx = rx
+                    # normal ring ~0.10 of the board half-width, big hammer ~0.24-0.33;
+                    # two reads in a row to switch either way (a half-hidden ring reads small)
+                    rel = rx / board.ax
+                    big_votes = (big_votes + 1) if rel > 0.18 else                         (big_votes - 1) if rel < 0.14 else big_votes
+                    big_votes = max(-2, min(2, big_votes))
             if t_cap - last_score_t > 1.0:
                 last_score_t = t_cap
                 sc = read_score(img, board)
@@ -347,12 +364,19 @@ class Bot(threading.Thread):
                 if t.kind == "indigo":
                     dodged.add(t.id)
 
+            was_big = brain.big
+            if big_votes >= 2:
+                brain.big = True
+            elif big_votes <= -2:
+                brain.big = False
+            if brain.big and not was_big:
+                self.log("King down - big hammer! Sweeping the board.")
             if fg:
                 here = ring_seen or (board.cx, board.cy)
                 aim = brain.choose(tracks, t_cap, here, rx, ry, reachable)
                 if aim is not None:
-                    main = next(t for t in tracks if t.id == aim.main)
-                    if self.human.skip(aim.value) and main.swings == 0:
+                    main = next((t for t in tracker.tracks if t.id == aim.main), None)
+                    if main is not None and self.human.skip(aim.value) and main.swings == 0:
                         main.swings = 99  # let this one go, like a person sometimes does
                     else:
                         jx, jy = self.human.jitter(aim.x, aim.y, 0.5 * rx, 0.5 * ry)
@@ -365,6 +389,10 @@ class Bot(threading.Thread):
                                                       fresh_bad, ring_seen)
                         if self.stopping:
                             break
+                        if self._swings_log:
+                            self._swings_log[-1].update(kind=main.kind if main else "king",
+                                                        big=brain.big,
+                                                        clicked=clicked)
                         if landed is not None:
                             ring_seen = landed
                             aim_err = 0.8 * aim_err + 0.2 * math.hypot(
@@ -392,7 +420,7 @@ class Bot(threading.Thread):
 
             if now - last_emit > 0.1:
                 last_emit = now
-                big = normal_rx is not None and rx > 1.5 * normal_rx
+                big = brain.big
                 self._emit(score=live_score, hits=hits, swings=swings,
                            dodged=len(dodged), kings=kings, big_hammer=big,
                            propaes=[(*nb(t.x, t.y), t.kind) for t in tracks],

@@ -29,7 +29,12 @@ def focus(hwnd: int) -> bool:
     return winapi.is_foreground(hwnd)
 
 
-def main(out_dir: str, max_secs: float = 150.0) -> None:
+def main(out_dir: str, max_secs: float = 150.0, **brain_overrides) -> None:
+    if brain_overrides:  # experiments: python -m tools.live_round dir king_retry=0.35
+        from propae_bot import bot as botmod
+        from propae_bot.brain import Brain, BrainParams
+        botmod.Brain = lambda board: Brain(board, BrainParams(**brain_overrides))
+        print("brain overrides:", brain_overrides)
     os.makedirs(out_dir, exist_ok=True)
     hwnd = winapi.find_roblox()
     if not hwnd:
@@ -88,4 +93,6 @@ def main(out_dir: str, max_secs: float = 150.0) -> None:
 
 
 if __name__ == "__main__":
-    main(sys.argv[1] if len(sys.argv) > 1 else "live_shots")
+    kw = dict(a.split("=") for a in sys.argv[2:])
+    main(sys.argv[1] if len(sys.argv) > 1 else "live_shots",
+         **{k: float(v) for k, v in kw.items()})

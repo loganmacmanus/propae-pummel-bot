@@ -43,8 +43,12 @@ def test_prefers_value_and_king():
     br = Brain(B)
     tracks = [T(1, 300, 400, "brown"), T(2, 700, 400, "lightblue")]
     assert br.choose(tracks, 1.0, (500, 400), RX, RY).main == 2
-    tracks.append(T(3, 500, 380, "king"))
+    kx, ky = br.king_spot()
+    tracks.append(T(3, kx, ky, "king"))
     assert br.choose(tracks, 1.0, (500, 400), RX, RY).main == 3
+    # a "King" far from the King's spot is a misread and gets no special treatment
+    far = T(5, 150, 600, "king")
+    assert Brain(B).choose([far, T(6, 700, 400, "lightblue")], 1.0, (500, 400), RX, RY).main == 6
 
 
 def test_only_indigo():
@@ -58,6 +62,39 @@ def test_no_double_swing():
     t.swings, t.swung_at = 1, 0.9
     assert br.choose([t], 1.0, (500, 400), RX, RY) is None      # just swung
     assert br.choose([t], 1.6, (500, 400), RX, RY) is not None  # still up: retry
+
+
+
+def test_keeps_hitting_king():
+    br = Brain(B)
+    kx, ky = br.king_spot()
+    k = T(1, kx, ky, "king")
+    gold = T(2, 300, 400, "gold")
+    now = 1.0
+    for i in range(6):  # back-to-back hits; nothing else in between, even a gold
+        aim = br.choose([k, gold], now, (500, 400), RX, RY)
+        assert aim is not None and (aim.x, aim.y) == (kx, ky), (i, aim)
+        br.note_swing(aim.x, aim.y, now)
+        assert br.choose([k, gold], now + 0.02, (500, 400), RX, RY) is None  # waits
+        now += 0.15
+    # the hammer hides the King for a moment: still locked on its spot
+    aim = br.choose([gold], now, (500, 400), RX, RY)
+    assert aim is not None and (aim.x, aim.y) == (kx, ky)
+    br.note_swing(aim.x, aim.y, now)
+    # gone for a while: back to normal targets
+    aim = br.choose([gold], now + 1.0, (500, 400), RX, RY)
+    assert aim is not None and aim.main == 2
+
+
+def test_big_hammer_ignores_indigo_and_groups():
+    br = Brain(B)
+    tracks = [T(1, 480, 400, "brown"), T(2, 540, 410, "brown"), T(3, 510, 440, "lavender"),
+              T(4, 600, 400, "indigo")]
+    assert br.choose(tracks, 1.0, (500, 400), RX, RY) is None or \
+        br.choose(tracks, 1.0, (500, 400), RX, RY).main != 4
+    br.big = True
+    aim = br.choose(tracks, 1.0, (500, 400), 3 * RX, 3 * RY)
+    assert aim is not None and len(aim.targets) >= 3, aim
 
 
 if __name__ == "__main__":

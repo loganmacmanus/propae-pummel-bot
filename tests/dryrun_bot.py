@@ -54,6 +54,13 @@ def main(path, start=0, seconds=82.0):
     CX, CY = r0x - K[0] * centre[0], r0y - K[1] * centre[1]
     playing = [vision.quit_visible(f) and vision.find_play_again(f) is None
                for f in frames[::10]]
+    # draw our ring at the size the recording shows (so the big-hammer periods after a
+    # King hit look big to the bot too)
+    sizes = []
+    for f in frames[::10]:
+        r_ = vision.find_ring(f, board)
+        sizes.append(r_.rx if r_ is not None and r_.rx > 0.04 * board.ax
+                     else (sizes[-1] if sizes else 0.10 * board.ax))
     trail = [(0.0, *centre)]   # (time, x, y) of every mouse move
 
     def mouse_at(lag):
@@ -82,7 +89,8 @@ def main(path, start=0, seconds=82.0):
         f[green] = (12, 10, 10)
         if playing[i // 10]:
             x, y = ring_pos()
-            cv2.ellipse(f, (int(x - left), int(y - top)), (int(rx), int(rx * 0.68)), 0, 0, 360,
+            r_ = sizes[i // 10]
+            cv2.ellipse(f, (int(x - left), int(y - top)), (int(r_), int(r_ * 0.68)), 0, 0, 360,
                         (40, 225, 40), 5)
         return np.concatenate([f, alpha[top:top + gh, left:left + gw]], 2)
 

@@ -329,7 +329,7 @@ class App:
         color = {"Playing": GREEN, "Done": ORANGE}.get(s.status, BLUE)
         if not s.running:
             color = MUTED
-        if s.status.startswith("Paused") or s.status.startswith("Waiting for Roblox"):
+        if s.status.startswith(("Paused", "Waiting for Roblox", "Roblox disconnected")):
             color = RED
         self.pill.configure(text=f"  {s.status}  ", fg=color)
         if s.detail or not s.running:
