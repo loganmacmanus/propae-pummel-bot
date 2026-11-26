@@ -1,0 +1,55 @@
+"""Vision checks against the owner's recording (not in the repo: it shows usernames).
+Run: python -m tests.test_video_frames <video>"""
+import sys
+
+import cv2
+
+from propae_bot import vision
+
+# frame -> (score on the display, kinds that must be seen)
+CASES = {
+    450: (1350, set()),
+    2200: (16200, {"brown", "gold", "indigo"}),  # its lightblue is mid-hit under a POW!
+    4000: (32100, {"brown", "lavender", "indigo", "lightblue"}),
+    4560: (37050, {"brown", "indigo", "gold"}),
+    4620: (37050, set()),
+}
+
+
+def main(path):
+    cap = cv2.VideoCapture(path)
+    bad = 0
+    for scale in (1.0, 0.6):
+        for fr, (score, kinds) in CASES.items():
+            cap.set(cv2.CAP_PROP_POS_FRAMES, fr)
+            f = cap.read()[1]
+            if scale != 1.0:
+                f = cv2.resize(f, None, fx=scale, fy=scale, interpolation=cv2.INTER_AREA)
+            b = vision.find_board(f)
+            ps = vision.find_propaes(f, b) if b else []
+            got = {p.kind for p in ps}
+            sc = vision.read_score(f, b) if b else None
+            ok = b is not None and kinds <= got and sc == score
+            bad += not ok
+            print(f"{'ok ' if ok else 'BAD'} scale={scale} frame={fr} score={sc} "
+                  f"(want {score}) kinds={sorted(got)}")
+        cap.set(cv2.CAP_PROP_POS_FRAMES, 4640)
+        f = cap.read()[1]
+        if scale != 1.0:
+            f = cv2.resize(f, None, fx=scale, fy=scale, interpolation=cv2.INTER_AREA)
+        pa = vision.find_play_again(f)
+        print(f"{'ok ' if pa else 'BAD'} scale={scale} play again at {pa}")
+        bad += pa is None
+        cap.set(cv2.CAP_PROP_POS_FRAMES, 0)
+        f = cap.read()[1]
+        if scale != 1.0:
+            f = cv2.resize(f, None, fx=scale, fy=scale, interpolation=cv2.INTER_AREA)
+        nb = vision.find_board(f)
+        print(f"{'ok ' if nb is None else 'BAD'} scale={scale} arcade view -> no board")
+        bad += nb is not None
+    print("FAILED" if bad else "all passed")
+    sys.exit(1 if bad else 0)
+
+
+if __name__ == "__main__":
+    main(sys.argv[1])

@@ -1,0 +1,29 @@
+# --- Private: gameplay recordings show your Roblox username, other players and chat
+*.mkv
+*.mp4
+*.mov
+*.avi
+*.webm
+*.png
+!assets/icon.png
+*.jpg
+*.jpeg
+
+# --- Build output (the .exe is rebuilt with build.ps1, never committed)
+build/
+dist/
+*.spec
+
+# --- Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+
+# --- Local settings / secrets, just in case
+.env
+.env.*
+*.log
+settings.json
+history.json
+.claude/settings.local.json

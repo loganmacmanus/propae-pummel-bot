@@ -1,0 +1,8 @@
+# App
+numpy==2.5.5
+mss==10.2.0
+# Build (icon + exe)
+pillow==13.0.0
+pyinstaller==6.22.3
+# Dev only: tools/*.py and tests/*video* read recordings
+opencv-python==5.1.0.95
