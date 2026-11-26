@@ -139,35 +139,64 @@ def label(mask: np.ndarray) -> list[np.ndarray]:
 
 
 # ----------------------------------------------------------------------------- board
+def _fit_circle(x: np.ndarray, y: np.ndarray) -> tuple[float, float, float]:
+    """Least-squares circle through points: x^2 + y^2 + D x + E y + F = 0."""
+    A = np.stack([x, y, np.ones_like(x)], 1)
+    rhs = -(x * x + y * y)
+    (D, E, F), *_ = np.linalg.lstsq(A, rhs, rcond=None)
+    cx, cy = -D / 2, -E / 2
+    return cx, cy, float(np.sqrt(max(cx * cx + cy * cy - F, 1.0)))
+
+
 def find_board(img: np.ndarray) -> Board | None:
-    """Find the glowing cyan rim of the game floor. In the arcade (not playing) the two
-    machines are small, so requiring a wide rim also tells us a game view is open."""
+    """Find the glowing cyan rim of the game floor. The camera angle is fixed, so the rim
+    is an ellipse with a known height/width ratio: squash y by that ratio and it becomes a
+    circle, which can be fitted even when the hammer or Propaes hide parts of the rim.
+    In the arcade (not playing) the machines are small, so a minimum size also tells us
+    a game view is open."""
     H, W = img.shape[:2]
     step = 4
     a = _bgr(img)[::step, ::step].astype(np.int16)
     b, g, r = a[..., 0], a[..., 1], a[..., 2]
     cyan = (b > 190) & (g > 140) & (r < 160) & (b - r > 70)
+    comps = [c for c in label(cyan) if len(c) >= 25]
+    if not comps:
+        return None
+    comps.sort(key=len, reverse=True)
+    pts = [(c[:, 1].astype(np.float64) * step, c[:, 0].astype(np.float64) * step / RIM_RATIO)
+           for c in comps]
     best = None
-    for comp in label(cyan):
-        if len(comp) < 60:
+    for seed in range(min(3, len(comps))):
+        xs, ys = pts[seed]
+        if xs.max() - xs.min() < 0.12 * W:
             continue
-        y0, x0 = comp.min(0)
-        y1, x1 = comp.max(0)
-        w, h = (x1 - x0 + 1) * step, (y1 - y0 + 1) * step
-        if w < 0.30 * W or h < 0.25 * H:
+        cx, cy, R = _fit_circle(xs, ys)
+        for _ in range(2):  # add every piece that lies on the same circle, refit
+            keep = [i for i, (px, py) in enumerate(pts)
+                    if abs(np.hypot(px - cx, py - cy) - R).mean() < 0.035 * R]
+            if not keep:
+                break
+            X = np.concatenate([pts[i][0] for i in keep])
+            Y = np.concatenate([pts[i][1] for i in keep])
+            cx, cy, R = _fit_circle(X, Y)
+        support = sum(len(comps[i]) for i in keep) if keep else 0
+        if R < 0.18 * W or R > 0.45 * W:
             continue
-        if not 1.15 < w / h < 2.0:
+        # the support must go round a good part of the rim, not one short arc
+        ang = np.arctan2(Y - cy, X - cx) if keep else np.array([0.0])
+        spread = len(np.unique(np.floor((ang + np.pi) / (np.pi / 8))))
+        if spread < 7:
             continue
-        # a ring, not a filled shape
-        if len(comp) * step * step > 0.35 * w * h:
-            continue
-        if best is None or w > best[2]:
-            best = (x0 * step, y0 * step, w, h)
+        if best is None or support > best[3]:
+            best = (cx, cy * RIM_RATIO, R, support)
     if best is None:
         return None
-    x, y, w, h = best
-    # The rim is ~4% of the half width thick; the floor is inside it.
-    return Board(cx=x + w / 2, cy=y + h / 2, ax=w / 2 * 0.955, ay=h / 2 * 0.94)
+    cx, cy, R, _ = best
+    # fitted line runs along the middle of the rim; the floor starts just inside it
+    return Board(cx=cx, cy=cy, ax=R * 0.975, ay=R * RIM_RATIO * 0.968)
+
+
+RIM_RATIO = 0.68  # rim height / width (mid-line), measured in two recordings
 
 
 # ----------------------------------------------------------------------------- pixels
@@ -273,6 +302,34 @@ def find_propaes(img: np.ndarray, board: Board, min_size: float = 0.022) -> list
     return out
 
 
+def find_indigo(img: np.ndarray, board: Board, x0: float = 0, y0: float = 0,
+                min_size: float = 0.018) -> list[tuple]:
+    """Indigo (-200) Propaes in a small close-up image whose top-left corner sits at
+    (x0, y0) in the board's coordinates: (x, y aim point, width) each, in the image's own
+    pixels. Used right before a click, so it is a little more eager than find_propaes,
+    but it uses the same floor mask and shape checks (the rim glow is dark blue too)."""
+    small = img[::STEP, ::STEP]
+    yy, xx = np.mgrid[0:small.shape[0], 0:small.shape[1]]
+    keep = board.norm(x0 + xx * STEP, y0 + yy * STEP + 0.05 * 2 * board.ay) < 1.0
+    cls = classify(small, keep)
+    m = cls == INDIGO
+    min_px = (min_size * 2 * board.ax / STEP) ** 2
+    if m.sum() < min_px:
+        return []
+    out = []
+    for comp in label(m):
+        n = len(comp)
+        if n < min_px:
+            continue
+        ys, xs = comp[:, 0], comp[:, 1]
+        w = xs.max() - xs.min() + 1
+        h = ys.max() - ys.min() + 1
+        if n / (w * h) < 0.25 or w > 2.3 * h:
+            continue
+        out.append((xs.mean() * STEP, (ys.max() - 0.3 * h) * STEP, w * STEP))
+    return out
+
+
 def _merge(ps: list[Propae], gap: float) -> list[Propae]:
     """Join pieces of one body split by the hammer handle, a beak or pop-up text."""
     ps = sorted(ps, key=lambda p: -p.area)
@@ -314,16 +371,20 @@ def _mark_king(img: np.ndarray, board: Board, ps: list[Propae]) -> None:
             p.kind = "king"
 
 
-def find_ring(img: np.ndarray, board: Board) -> Ring | None:
-    """The bright green hammer ring (its size grows after hitting the King)."""
-    bx, by, bw, bh = board.bbox
+def find_ring(img: np.ndarray, board: Board | None = None) -> Ring | None:
+    """The bright green hammer ring (its size grows after hitting the King). With a board,
+    search the floor area; without one, search the whole (small) image."""
     H, W = img.shape[:2]
-    y0, y1 = max(0, by - bh // 4), min(H, by + bh)
-    x0, x1 = max(0, bx), min(W, bx + bw)
+    if board is not None:
+        bx, by, bw, bh = board.bbox
+        y0, y1 = max(0, by - bh // 4), min(H, by + bh)
+        x0, x1 = max(0, bx), min(W, bx + bw)
+    else:
+        x0, y0, x1, y1 = 0, 0, W, H
     a = _bgr(img)[y0:y1:STEP, x0:x1:STEP].astype(np.int16)
     b, g, r = a[..., 0], a[..., 1], a[..., 2]
     m = (g > 150) & (r < 120) & (b < 120) & (g - r > 90)
-    if m.sum() < 20:
+    if m.sum() < 12:
         return None
     comps = sorted(label(m), key=len, reverse=True)
     pts = comps[0]
@@ -340,39 +401,59 @@ def find_ring(img: np.ndarray, board: Board) -> Ring | None:
 
 
 # ----------------------------------------------------------------------------- buttons
-def _button(img: np.ndarray, want: str) -> tuple[int, int] | None:
-    """Round button in the panel at the right edge of the screen."""
+def _round_buttons(img: np.ndarray, want: str) -> list[tuple[int, int, int]]:
+    """Solid round buttons (x, y, diameter) in the right part of the screen. The player
+    list and chat also have red/blue bits, so only filled circles of button size count."""
     H, W = img.shape[:2]
-    x0 = int(W * 0.78)
-    step = 3
-    a = _bgr(img)[int(H * 0.3):int(H * 0.95):step, x0::step].astype(np.int16)
+    x0, y0 = int(W * 0.6), int(H * 0.2)
+    step = 2
+    a = _bgr(img)[y0::step, x0::step].astype(np.int16)
     b, g, r = a[..., 0], a[..., 1], a[..., 2]
     if want == "blue":
-        m = (b > 115) & (b < 200) & (g > 70) & (g < 135) & (r < 80) & (b - r > 70)
+        m = (b > 115) & (b < 210) & (g > 65) & (g < 140) & (r < 85) & (b - r > 70)
     else:
-        m = (r > 120) & (r < 200) & (g < 75) & (b < 85) & (r - g > 70)
-    if m.sum() < 30:
-        return None
-    best = max(label(m), key=len)
-    if len(best) * step * step < (0.018 * H) ** 2:
-        return None
-    ys, xs = best[:, 0], best[:, 1]
-    return (x0 + int(xs.mean() * step), int(H * 0.3) + int(ys.mean() * step))
+        m = (r > 115) & (r < 210) & (g < 80) & (b < 90) & (r - g > 65)
+    out = []
+    for comp in label(m):
+        n = len(comp)
+        if n * step * step < (0.035 * H) ** 2:
+            continue
+        ys, xs = comp[:, 0], comp[:, 1]
+        w = (xs.max() - xs.min() + 1) * step
+        h = (ys.max() - ys.min() + 1) * step
+        if not (0.045 * H <= w <= 0.13 * H and 0.8 <= w / h <= 1.25):
+            continue
+        if not 0.55 <= n * step * step / (w * h) <= 0.88:  # a disc fills ~0.7 of its box
+            continue
+        out.append((x0 + int(xs.mean() * step), y0 + int(ys.mean() * step), int((w + h) / 2)))
+    return out
+
+
+def find_quit(img: np.ndarray) -> tuple[int, int, int] | None:
+    reds = _round_buttons(img, "red")
+    return max(reds, key=lambda t: t[2]) if reds else None
+
+
+def end_buttons(img: np.ndarray):
+    """(Quit button, Play Again position) - either can be None. The blue Play Again button
+    appears straight above the red Quit button, the same size and about three
+    button-widths higher, when time runs out."""
+    q = find_quit(img)
+    if q is None:
+        return None, None
+    qx, qy, d = q
+    for x, y, bd in _round_buttons(img, "blue"):
+        if abs(x - qx) < 0.35 * d and 2.3 * d < qy - y < 4.2 * d and 0.75 < bd / d < 1.33:
+            return q, (x, y)
+    return q, None
 
 
 def find_play_again(img: np.ndarray) -> tuple[int, int] | None:
-    """The blue Play Again button appears above the red Quit button when time runs out."""
-    blue = _button(img, "blue")
-    red = _button(img, "red")
-    if blue is None or red is None:
-        return None
-    if not (red[1] > blue[1] and abs(red[0] - blue[0]) < 0.03 * img.shape[1]):
-        return None
-    return blue
+    return end_buttons(img)[1]
 
 
 def quit_visible(img: np.ndarray) -> bool:
-    return _button(img, "red") is not None
+    return find_quit(img) is not None
 
 
 # ----------------------------------------------------------------------------- score
@@ -411,7 +492,9 @@ def read_score(img: np.ndarray, board: Board) -> int | None:
     bands = [s for s in _runs(rows) if s[1] - s[0] > 0.02 * bh]
     if not bands:
         return None
-    ry0, ry1 = max(bands, key=lambda s: s[1] - s[0])
+    # the digits are the lowest tall band (the PROPAE PUMMEL title is above them)
+    bands = [s_ for s_ in bands if s_[1] - s_[0] < 0.16 * bh] or bands
+    ry0, ry1 = max(bands, key=lambda s: s[0])
     # Scores are multiples of 50, so the last digit is always a fully lit 0: its box
     # gives the right edge and the digit size; the other five sit at a fixed pitch.
     cols = lit[ry0:ry1].sum(0) > 0.15 * (ry1 - ry0)

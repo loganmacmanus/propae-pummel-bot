@@ -10,6 +10,7 @@ from tkinter import font as tkfont
 
 from . import __version__, config, winapi
 from .bot import GOALS, SADDLE_SCORE, Bot, BotSettings, Snapshot
+from .brain import BrainParams
 
 BG = "#14131a"
 PANEL = "#1d1c26"
@@ -30,6 +31,10 @@ GOAL_BTNS = [
     ("saddle", "50k", "Saddle", "Plays until a round scores 50,000+ (Propae Saddle K), "
                                 "up to 25 rounds"),
 ]
+SAFETY = BrainParams().safety  # the -200 keep-out, drawn on the map
+BEAKS = {"brown": "#f06e1e", "king": "#f06e1e", "lightblue": "#5a8cff", "gold": "#e0a800"}
+LABELS = {"brown": "100", "lavender": "250", "gold": "gold", "lightblue": "750",
+          "king": "KING"}
 KIND_COLORS = {"brown": "#a5795a", "lavender": "#c59bd6", "gold": "#f6d230",
                "lightblue": "#a9d8ff", "indigo": "#ef5a4f", "king": "#43c463"}
 
@@ -185,36 +190,50 @@ class App:
         tk.Label(how, text=steps, bg=PANEL, fg=TEXT, font=self.f_small, justify="left",
                  anchor="w").pack(fill="x", padx=14, pady=(2, 12))
 
-        # --- live view
-        live = self._card(right, "Live view")
+        # --- live view: top-down map of the arena
+        live = self._card(right, "Live view - top down")
         live.pack(fill="x")
         top = tk.Frame(live, bg=PANEL)
-        top.pack(padx=14, pady=(4, 12))
-        self.cw, self.ch = 210, 150
-        self.canvas = tk.Canvas(top, width=self.cw, height=self.ch, bg=PANEL,
+        top.pack(padx=14, pady=(4, 6))
+        self.cs = 300
+        self.canvas = tk.Canvas(top, width=self.cs, height=self.cs, bg=PANEL,
                                 highlightthickness=0)
         self.canvas.pack(side="left")
         stats = tk.Frame(top, bg=PANEL)
-        stats.pack(side="left", padx=(14, 0), fill="y")
+        stats.pack(side="left", padx=(16, 0), fill="y")
         tk.Label(stats, text="SCORE", bg=PANEL, fg=MUTED, font=self.f_small).pack(anchor="w")
         self.score_lbl = tk.Label(stats, text="-", bg=PANEL, fg=TEXT, font=self.f_big)
         self.score_lbl.pack(anchor="w")
-        self.prog = tk.Canvas(stats, width=120, height=8, bg=PANEL2, highlightthickness=0)
-        self.prog.pack(anchor="w", pady=(0, 8))
+        self.prog = tk.Canvas(stats, width=150, height=8, bg=PANEL2, highlightthickness=0)
+        self.prog.pack(anchor="w", pady=(0, 2))
+        self.prog_lbl = tk.Label(stats, text="50,000 for the saddle", bg=PANEL, fg=MUTED,
+                                 font=self.f_small)
+        self.prog_lbl.pack(anchor="w", pady=(0, 10))
         self.stat_lbls = {}
-        for key, label in (("hits", "Hits"), ("dodged", "-200 dodged"), ("kings", "Kings"),
-                           ("games", "Rounds")):
+        for key, label in (("hits", "Hits"), ("aim", "Aim"), ("dodged", "-200 dodged"),
+                           ("kings", "Kings hit"), ("games", "Rounds")):
             fr = tk.Frame(stats, bg=PANEL)
-            fr.pack(anchor="w", fill="x", pady=1)
+            fr.pack(anchor="w", fill="x", pady=2)
             tk.Label(fr, text=label, bg=PANEL, fg=MUTED, font=self.f_small, width=10,
                      anchor="w").pack(side="left")
             v = tk.Label(fr, text="-", bg=PANEL, fg=TEXT, font=self.f_small, anchor="w")
             v.pack(side="left")
             self.stat_lbls[key] = v
+        self.hammer_lbl = tk.Label(stats, text="", bg=PANEL, fg=GREEN, font=self.f_h)
+        self.hammer_lbl.pack(anchor="w", pady=(10, 0))
+        legend = tk.Canvas(live, width=self.cs + 170, height=22, bg=PANEL, highlightthickness=0)
+        legend.pack(padx=14, anchor="w")
+        x = 4
+        for kind, txt in (("brown", "+100"), ("lavender", "+250"), ("gold", "+200-1000"),
+                          ("lightblue", "+750"), ("king", "King"), ("indigo", "-200 avoid")):
+            legend.create_oval(x, 6, x + 11, 17, fill=KIND_COLORS[kind], outline="")
+            legend.create_text(x + 15, 11, text=txt, anchor="w", fill=MUTED,
+                               font=("Segoe UI", 8))
+            x += 22 + len(txt) * 6
         self.detail = tk.Label(live, text="Press Start when you're at the arcade.", bg=PANEL,
                                fg=MUTED, font=self.f_small, anchor="w", justify="left",
-                               wraplength=360)
-        self.detail.pack(fill="x", padx=14, pady=(0, 12))
+                               wraplength=460)
+        self.detail.pack(fill="x", padx=14, pady=(4, 12))
 
         # --- history
         hist = self._card(right, "Your record")
@@ -234,7 +253,7 @@ class App:
         tk.Label(r, text="F8 = start / stop from anywhere   -   use at your own risk "
                          "(Roblox rules forbid automation)",
                  bg=BG, fg=MUTED, font=self.f_small).pack(pady=(10, 12))
-        self._draw_board([], False)
+        self._draw_board([])
 
     def _check(self, parent, var, text, sub):
         f = tk.Frame(parent, bg=PANEL)
@@ -315,38 +334,105 @@ class App:
         self.pill.configure(text=f"  {s.status}  ", fg=color)
         if s.detail or not s.running:
             self.detail.configure(text=s.detail or "Press Start when you're at the arcade.")
-        if s.big_hammer and s.status == "Playing":
-            self.detail.configure(text="King hit - big hammer! Sweeping up Propaes.")
         self.score_lbl.configure(text=f"{s.score:,}" if s.score else "-",
                                  fg=ORANGE if s.score >= SADDLE_SCORE else TEXT)
-        self.stat_lbls["hits"].configure(text=f"{s.hits}  ({s.swings} swings)"
-                                         if s.swings else "-")
-        self.stat_lbls["dodged"].configure(text=str(s.dodged) if s.swings else "-")
-        self.stat_lbls["kings"].configure(text=str(s.kings) if s.swings else "-")
+        live = s.swings > 0
+        self.stat_lbls["hits"].configure(text=f"{s.hits}  of {s.swings} swings" if live else "-")
+        if live:
+            e = s.aim_error
+            if e < 0.35:
+                word, col = "on target", GREEN
+            elif e < 0.7:
+                word, col = "close", ORANGE
+            else:
+                word, col = "learning...", RED
+            self.stat_lbls["aim"].configure(text=word, fg=col)
+        else:
+            self.stat_lbls["aim"].configure(text="-", fg=TEXT)
+        self.stat_lbls["dodged"].configure(text=str(s.dodged) if live else "-")
+        self.stat_lbls["kings"].configure(text=str(s.kings) if live else "-")
         self.stat_lbls["games"].configure(text=f"{s.games_done} / {s.games_total}")
+        self.hammer_lbl.configure(text="BIG HAMMER!" if s.big_hammer else "")
         self.prog.delete("all")
         frac = min(1.0, s.score / SADDLE_SCORE) if s.score else 0
-        self.prog.create_rectangle(0, 0, 120 * frac, 8, fill=ORANGE, outline="")
-        self._draw_board(s.propaes, s.big_hammer)
+        self.prog.create_rectangle(0, 0, 150 * frac, 8, fill=ORANGE, outline="")
+        self._draw_board(s.propaes, s.ring, s.aim, s.big_hammer)
 
-    def _draw_board(self, propaes, big) -> None:
-        cv, w, h = self.canvas, self.cw, self.ch
+    # ------------------------------------------------------------------ arena
+    def _draw_board(self, propaes, ring=None, aim=None, big=False) -> None:
+        """Top-down arena. The game camera looks at the round floor from an angle, so the
+        bot's board coordinates (-1..1 across the screen ellipse) are a top-down circle."""
+        cv, S = self.canvas, self.cs
         cv.delete("all")
-        pad = 8
-        cx, cy, ax, ay = w / 2, h / 2, w / 2 - pad, h / 2 - pad
-        cv.create_oval(cx - ax - 4, cy - ay - 4, cx + ax + 4, cy + ay + 4, fill="#3fb6ff",
-                       outline="")
-        cv.create_oval(cx - ax, cy - ay, cx + ax, cy + ay, fill="#0b0b10",
-                       outline="#2a2a35")
-        r = 9 if big else 6
+        c = S / 2
+        R = S / 2 - 12
+
+        def P(nx, ny):
+            return c + nx * R, c + ny * R
+
+        # floor + glowing rim
+        cv.create_oval(c - R - 9, c - R - 9, c + R + 9, c + R + 9, fill="#0f3550", outline="")
+        cv.create_oval(c - R - 6, c - R - 6, c + R + 6, c + R + 6, fill="#3fb6ff", outline="")
+        cv.create_oval(c - R, c - R, c + R, c + R, fill="#0b0b10", outline="#1d2a38")
+        for k in (0.33, 0.66):
+            cv.create_oval(c - R * k, c - R * k, c + R * k, c + R * k, outline="#171a24")
+        cv.create_text(c, c + R - 2, text="camera side", fill="#2a5672", font=("Segoe UI", 7),
+                       anchor="s")
+
+        ring_r = (ring[2] if ring else 0.10) * R
+        # no-go zones round the -200 Propaes (the same keep-out the bot uses)
         for nx, ny, kind in propaes:
-            x, y = cx + nx * ax, cy + ny * ay
-            col = KIND_COLORS.get(kind, TEXT)
             if kind == "indigo":
-                cv.create_line(x - r, y - r, x + r, y + r, fill=col, width=3)
-                cv.create_line(x - r, y + r, x + r, y - r, fill=col, width=3)
-            else:
-                cv.create_oval(x - r, y - r, x + r, y + r, fill=col, outline="")
+                x, y = P(nx, ny)
+                z = ring_r * (SAFETY + 0.35)
+                cv.create_oval(x - z, y - z, x + z, y + z, fill="#5a1d1d", outline="#ef5a4f",
+                               stipple="gray50", dash=(3, 3))
+        # aim line from the hammer to the next target
+        if ring and aim:
+            x0, y0 = P(ring[0], ring[1])
+            x1, y1 = P(*aim)
+            cv.create_line(x0, y0, x1, y1, fill="#43c463", dash=(4, 4))
+            cv.create_line(x1 - 6, y1, x1 + 6, y1, fill="#9dffb4")
+            cv.create_line(x1, y1 - 6, x1, y1 + 6, fill="#9dffb4")
+        # Propaes seen from above
+        for nx, ny, kind in sorted(propaes, key=lambda p: p[1]):
+            x, y = P(nx, ny)
+            self._propae(x, y, kind)
+        # the hammer: its ring on the floor and the head above it
+        if ring:
+            x, y = P(ring[0], ring[1])
+            if big:
+                cv.create_oval(x - ring_r - 4, y - ring_r - 4, x + ring_r + 4, y + ring_r + 4,
+                               outline="#1f5f2d", width=6)
+            cv.create_oval(x - ring_r, y - ring_r, x + ring_r, y + ring_r, outline="#43c463",
+                           width=4 if big else 2)
+            h = max(5, ring_r * 0.45)
+            cv.create_line(x, y + h * 0.6, x, y + h * 2.2, fill="#55586a", width=3)
+            cv.create_rectangle(x - h, y - h * 0.6, x + h, y + h * 0.6, fill="#2b2d38",
+                                outline="#55586a")
+
+    def _propae(self, x, y, kind):
+        cv = self.canvas
+        col = KIND_COLORS.get(kind, TEXT)
+        r = 11 if kind == "king" else 8
+        if kind == "indigo":
+            cv.create_oval(x - r, y - r, x + r, y + r, fill="#2d2a7a", outline="#ef5a4f",
+                           width=2)
+            cv.create_line(x - 5, y - 5, x + 5, y + 5, fill="#ef5a4f", width=2)
+            cv.create_line(x - 5, y + 5, x + 5, y - 5, fill="#ef5a4f", width=2)
+            return
+        cv.create_oval(x - r, y - r, x + r, y + r, fill=col, outline="")
+        for ex in (-0.38, 0.38):  # eyes
+            cv.create_oval(x + ex * r - 2.5, y - 4, x + ex * r + 2.5, y + 1, fill="white",
+                           outline="")
+        beak = BEAKS.get(kind, "#ffffff")
+        cv.create_oval(x - 2, y + 1, x + 2, y + r + 3, fill=beak, outline="")
+        if kind == "king":  # crown
+            cv.create_polygon(x - 8, y - r + 1, x - 8, y - r - 7, x - 4, y - r - 3, x,
+                              y - r - 9, x + 4, y - r - 3, x + 8, y - r - 7, x + 8,
+                              y - r + 1, fill="#f6d230", outline="#c48a00")
+        label = LABELS.get(kind, "")
+        cv.create_text(x, y + r + 9, text=label, fill=col, font=("Segoe UI", 7, "bold"))
 
     def _refresh_history(self) -> None:
         h = [e for e in self.history if e.get("score") is not None]

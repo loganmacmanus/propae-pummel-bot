@@ -152,7 +152,7 @@ Each saddle costs 1000 Tix in the shop once it's unlocked. You can also buy Tix 
 
 ## 8. Propae Pummel bot (built 2026-11-25)
 
-Repo: https://github.com/loganmacmanus/propae-pummel-bot (private) · Release: v1.0.0 (`PropaeBot.exe`)
+Repo: https://github.com/loganmacmanus/propae-pummel-bot (private) · Release: v1.1.0 (`PropaeBot.exe`)
 
 | Item | State |
 |---|---|
@@ -160,7 +160,14 @@ Repo: https://github.com/loganmacmanus/propae-pummel-bot (private) · Release: v
 | Swing choice | Never aims within 1.45 hammer radii of an indigo (−200), checked over 3,000 random boards (`tests/test_brain.py`) |
 | Full bot loop | Dry-run against the recording in real time: found the game, ~3 swings/s, nearest click to an indigo 2.3 radii, final score read as 37,050 (matches the machine) |
 | Desktop app + exe + desktop shortcut | Built and launches |
-| **Live test inside Roblox** | **Not done yet.** Unknown: whether a click slams at the ring instantly or after a swing delay, the swing cooldown, and the real hit radius |
+| Live test v1.0.0 (owner, `Videos\2026-11-25 23-40-15.mkv`) | **Failed**, fixed in v1.1.0 (below). Scored ~2,150 |
+| Live test v1.1.0 | **Not done yet** |
+
+What went wrong in the v1.0.0 live test, and the fix:
+1. **"Multiple games" / slow / clicks off the board.** A blue icon in Roblox's player list (right edge) passed the Play Again check, so every 0.5 s the bot "ended the round", paused like a human between rounds (sometimes 15-45 s) and then clicked the player list. Fix: the buttons must be solid discs of button size, Play Again straight above Quit (same size, 2.3-4.2 diameters higher), seen twice in a row.
+2. **Board found wrong when the hammer covers the rim.** Fix: fit a circle to every rim piece after squashing y by the fixed camera ratio (0.68); median of 5 reads at round start; never re-read mid-round.
+3. **Ring landing beside the target.** The ring follows the mouse within 2-3 frames, but mouse-to-ring mapping can't be trusted blind. Fix: `aim.py` closed loop: look where the ring landed, fit ring = k*mouse + c, correct once before clicking.
+4. **Gold under-rated.** Wiki: gold in a row pays +200/+300/+400/+500/+1000 and every 4th gold spawns the King. `brain.PRIORITY` gold = 1100, King = 4000.
 
 Facts measured from the recording (1920×1080):
 - Colours (OpenCV HSV): brown +100 H 4-21 S 38-130 V 70-165 · lavender +250 H 132-168 · lightblue +750 H 90-110, V 150+ · gold +500 H 21-35, S 170+, V 200+ · **indigo −200 H 108-132, S 95+, V 36-125** (floor is H 113 too but V ≈ 14).
@@ -169,10 +176,13 @@ Facts measured from the recording (1920×1080):
 - Round start: press **E** at the machine (₺250). Round end: blue **Play Again (₺250)** button appears above red **[Q] Quit** in a panel at the right edge.
 - The cursor is hidden during play; the ring is the cursor.
 
-If the live test fails, check in this order:
+If the next live test fails, check in this order:
 1. **Clicks don't swing the hammer.** Confirm Roblox is focused. Try a longer `hold` in `HumanProfile`.
-2. **Swings land but miss.** The slam may lag the mouse: raise `settle` in `HumanProfile` so the ring catches up before the click.
-3. **Hits counter stays near zero though Propaes vanish.** The tracker's 0.6 s hit window (`bot.py`) may be too short.
+2. **Aim stays "learning..." in the app.** The ring isn't being found near the target: check `find_ring`'s green thresholds against a frame.
+3. **Swings land on target but don't score.** The slam may happen after a delay: raise `settle` in `HumanProfile`.
+4. **Hits counter stays near zero though Propaes vanish.** The tracker's 0.6 s hit window (`bot.py`) may be too short.
+
+Test harness: `tests/dryrun_bot.py` paints out the recorded ring and draws a fake one at the bot's mouse with a deliberate offset and scale, so the closed-loop aim is tested too.
 
 Gotchas from this one:
 - **Integer overflow in numpy HSV.** `d * 255` overflows int16; use int32.

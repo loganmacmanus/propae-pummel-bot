@@ -1,8 +1,8 @@
 """Human-like timing and mouse movement.
 
 Two kinds of mouse moves:
-- `swing_at`: a quick, slightly curved flick and click for hitting Propaes. A Propae is
-  only up for about a second, so this has to be fast even in human mode.
+- `flick` + `click`: a quick, slightly curved move and a click for hitting Propaes. A
+  Propae is only up for about a second, so this has to be fast even in human mode.
 - `move_and_click`: the slower, natural move used for the Play Again button.
 """
 from __future__ import annotations
@@ -21,8 +21,8 @@ class HumanProfile:
     flick_speed: tuple[float, float] = (3000.0, 5000.0)  # px/s for swings
     flick_min: float = 0.045        # shortest swing move, seconds
     aim_jitter: float = 0.10        # aim spread, in hammer-ring radii
-    settle: tuple[float, float] = (0.012, 0.040)   # pause on target before clicking
-    hold: tuple[float, float] = (0.022, 0.050)     # mouse button hold
+    settle: tuple[float, float] = (0.030, 0.055)   # pause on target before clicking
+    hold: tuple[float, float] = (0.016, 0.036)     # mouse button hold
     gap: tuple[float, float] = (0.0, 0.05)         # extra pause after a swing
     skip_low: float = 0.04          # sometimes ignore a +100 like people do
     break_every: tuple[int, int] = (4, 8)          # games between longer breaks
@@ -46,8 +46,8 @@ class Humanizer:
     def skip(self, value: int) -> bool:
         return self.p.enabled and value <= 100 and self.rng.random() < self.p.skip_low
 
-    def swing_at(self, x: float, y: float, should_stop=lambda: False) -> bool:
-        """Move to (x, y) in screen pixels and click. Returns False if interrupted."""
+    def flick(self, x: float, y: float, should_stop=lambda: False) -> bool:
+        """Quick move to (x, y) in screen pixels. Returns False if interrupted."""
         sx, sy = winapi.cursor_pos()
         dist = math.hypot(x - sx, y - sy)
         if self.p.enabled and dist > 4:
@@ -68,15 +68,19 @@ class Humanizer:
                 py = (1 - e) ** 2 * sy + 2 * (1 - e) * e * cy + e * e * y
                 winapi.mouse_move(px, py)
                 winapi.precise_sleep_until(t0 + dur * u)
-            winapi.precise_sleep_until(time.perf_counter() + self.rng.uniform(*self.p.settle))
         else:
             winapi.mouse_move(x, y)
-            winapi.precise_sleep_until(time.perf_counter() + 0.012)
+        return True
+
+    def settle(self) -> float:
+        """Pause on target before clicking (the hammer needs ~2 frames to catch up)."""
+        return self.rng.uniform(*self.p.settle) if self.p.enabled else 0.012
+
+    def click(self) -> None:
         winapi.mouse_button(True)
         hold = self.rng.uniform(*self.p.hold) if self.p.enabled else 0.025
         winapi.precise_sleep_until(time.perf_counter() + hold)
         winapi.mouse_button(False)
-        return True
 
     def after_swing(self) -> float:
         return self.rng.uniform(*self.p.gap) if self.p.enabled else 0.0

@@ -3,7 +3,9 @@
 Rules of thumb, in order:
 1. Never swing where the hammer could touch an indigo (-200) Propae.
 2. The King is worth the most: hitting it makes the hammer much bigger for a while.
-3. Otherwise, the best points per second: value of everything under the hammer divided by
+3. Gold next: per the wiki, gold hits in a row pay +200, +300, +400, +500 then +1,000,
+   and every 4th gold hit spawns the King.
+4. Otherwise, the best points per second: worth of everything under the hammer divided by
    the time to get there. Propaes that have been up a while get a bonus (they sink soon).
 """
 from __future__ import annotations
@@ -33,6 +35,11 @@ class BrainParams:
     mouse_speed: float = 4200  # px/s, for travel-time estimates
     swing_time: float = 0.12   # s per swing on top of travel
     effect_window: float = 0.7 # ignore new "gold" right where we just swung (POW! text)
+
+
+# How much the bot wants each kind (not just its points: gold leads to the King).
+PRIORITY = {"brown": 100, "lavender": 250, "lightblue": 750, "gold": 1100, "king": 4000,
+            "indigo": -200}
 
 
 def _foot(t: Track) -> tuple[float, float]:
@@ -112,12 +119,12 @@ class Brain:
                          (u is t or swingable(u))]
                 if t not in under:
                     continue
-                value = sum(u.value for u in under)
+                value = sum(PRIORITY[u.kind] for u in under)
                 travel = math.hypot(ax - cursor[0], ay - cursor[1]) / p.mouse_speed
                 urgency = 1.0 + 0.4 * min(1.0, max(0.0, t.age(now) - 0.8) / 0.6)
                 score = value * urgency / (travel + p.swing_time)
                 if score > best_score:
                     best_score = score
-                    best = Aim(ax, ay, value, [u.id for u in under], t.id)
+                    best = Aim(ax, ay, sum(u.value for u in under), [u.id for u in under], t.id)
                 break  # the first safe option is the closest to the body; good enough
         return best

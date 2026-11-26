@@ -14,7 +14,7 @@ Propae Pummel is a 75-second round. Propaes pop out of a round floor and you hit
 |---|---|---|
 | Brown, orange beak | +100 | Hits it |
 | Lavender | +250 | Hits it |
-| Gold | +500 | Hits it |
+| Gold | +200 → +1,000 | Goes for it early: gold hits in a row pay more, and every 4th one spawns the King |
 | Light blue | +750 | Hits it first when it can |
 | **Indigo (dark blue)** | **−200** | **Never hits it**, and keeps the hammer well away from it |
 | King (crowned, in the middle) | Big hammer | Goes for it right away, then sweeps up several Propaes per swing |
@@ -24,7 +24,7 @@ Propae Pummel is a 75-second round. Propaes pop out of a round floor and you hit
 | **1 / 5 / 10** | Plays that many rounds |
 | **Saddle (50k)** | Plays until a round scores 50,000+ (unlocks the **Propae Saddle K** in the Tix shop), up to 25 rounds |
 
-Between rounds it clicks **Play Again** for you (you can turn that off). It reads the score off the machine at the end of every round and keeps your best score and total Tix in **Your record**.
+Between rounds it clicks **Play Again** for you (you can turn that off). The app shows a **top-down map** of the arena: every Propae with its value, red no-go zones around the −200s, the hammer ring, and a dashed line to the next target. It reads the score off the machine at the end of every round and keeps your best score and total Tix in **Your record**.
 
 ## Download and install
 
@@ -48,7 +48,8 @@ Your settings and history are saved in `%APPDATA%\PropaeBot\`.
 - **Sees the screen.** It screenshots the Roblox window, finds the glowing cyan rim of the floor, and picks out each Propae by its body colour. It never reads or changes Roblox's memory.
 - **Tells the effects apart.** Score pop-ups, *POW!* bursts, smoke and the hammer are bright or saturated; Propae bodies are muted. Blobs that look like *POW!* lettering are thrown out, and a "gold" blob that appears right where it just swung is ignored.
 - **Follows each Propae** from frame to frame, so it knows how long each one has been up and doesn't swing twice at one it already hit.
-- **Chooses the best swing.** It scores every possible swing by the points under the hammer divided by the time to get there, and gives a bonus to Propaes that have been up a while (they sink soon). Any swing whose hammer could reach an indigo Propae is rejected; if a good target stands next to one, it aims slightly to the far side.
+- **Aims in a closed loop.** After each mouse move it looks at where the green hammer ring actually landed, corrects if it's off, and learns the mouse-to-ring mapping. Window borders, Windows display scaling or an odd window position can't throw it off for long. The **Aim** line in the app shows how it's doing.
+- **Chooses the best swing.** It scores every possible swing by the points under the hammer divided by the time to get there, and gives a bonus to Propaes that have been up a while (they sink soon). Any swing whose hammer could reach an indigo Propae is rejected; if a good target stands next to one, it aims slightly to the far side. Right before every click it looks once more, in case an indigo just popped up under the hammer.
 - **Plays like a human** (optional, on by default): curved, eased mouse flicks at varied speeds, small aim spread, varied click timing, now and then lets a +100 go, and short breaks between rounds with a longer one every few rounds.
 
 Game facts the bot is built on, measured from a full recorded round:

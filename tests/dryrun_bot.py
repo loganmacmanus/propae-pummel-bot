@@ -1,6 +1,9 @@
 """Runs the real Bot loop against a recording in real time, with a fake window and mouse.
-The recorded game obviously ignores our clicks; the point is to exercise the whole loop
-(state machine, vision speed, target choice, indigo safety, final score read) end to end.
+
+The recorded game ignores our clicks, so the recorded hammer ring is painted out and a
+fake ring is drawn where our mouse would put it, shifted by a deliberate OFFSET and
+SCALE. That exercises the closed-loop aiming: the bot has to discover the offset by
+itself. Also checks the state machine, vision speed, indigo safety and the score read.
 Run: python -m tests.dryrun_bot <video> [start_frame] [seconds]"""
 import math
 import queue
@@ -12,6 +15,9 @@ import numpy as np
 
 from propae_bot import bot as botmod
 from propae_bot import vision, winapi
+
+OFFSET = (35.0, -60.0)   # ring = mouse * SCALE + OFFSET (client pixels)
+SCALE = 1.04
 
 
 def main(path, start=0, seconds=82.0):
@@ -29,22 +35,41 @@ def main(path, start=0, seconds=82.0):
     cursor = [w / 2, h / 2]
     t0 = [None]
     alpha = np.full((h, w, 1), 255, np.uint8)
+    board = None
+    for f in frames[::30]:
+        board = board or vision.find_board(f)
+    rx = 0.10 * board.ax
+
+    def ring_pos():
+        return cursor[0] * SCALE + OFFSET[0], cursor[1] * SCALE + OFFSET[1]
 
     def idx():
         return min(len(frames) - 1, int((time.perf_counter() - t0[0]) * fps))
 
+    # is a round running in this frame? (precomputed every 10 frames: it changes rarely)
+    playing = [vision.quit_visible(f) and vision.find_play_again(f) is None
+               for f in frames[::10]]
+
     def grab(self, left, top, gw, gh):
         if t0[0] is None:
             t0[0] = time.perf_counter()
-        f = frames[idx()]
-        return np.concatenate([f[top:top + gh, left:left + gw], alpha[top:top + gh, left:left + gw]], 2)
+        i = idx()
+        f = frames[i][top:top + gh, left:left + gw].copy()
+        a = f.astype(np.int16)
+        green = (a[..., 1] > 150) & (a[..., 2] < 120) & (a[..., 0] < 120) & (a[..., 1] - a[..., 2] > 90)
+        f[green] = (12, 10, 10)
+        if playing[i // 10]:
+            x, y = ring_pos()
+            cv2.ellipse(f, (int(x - left), int(y - top)), (int(rx), int(rx * 0.68)), 0, 0, 360,
+                        (40, 225, 40), 5)
+        return np.concatenate([f, alpha[top:top + gh, left:left + gw]], 2)
 
     def move(x, y):
         cursor[0], cursor[1] = x, y
 
     def button(down):
         if down:
-            clicks.append((idx(), cursor[0], cursor[1]))
+            clicks.append((idx(), *ring_pos()))
 
     botmod.Bot._grab = grab
     winapi.find_roblox = lambda: 1
@@ -63,30 +88,40 @@ def main(path, start=0, seconds=82.0):
     b.stop()
     b.join(timeout=2)
     last = None
+    errs = []
     while not q.empty():
         s = q.get()
         if s.log:
             print("LOG", s.log)
         if s.result:
             print("RESULT", s.result)
+        if s.swings:
+            errs.append(s.aim_error)
         last = s
-    print(f"final: status={last.status} games_done={last.games_done} score={last.score} "
-          f"hits={last.hits} swings={last.swings} dodged={last.dodged}")
+    print(f"final: status={last.status} rounds={last.games_done} score={last.score} "
+          f"swings={last.swings} dodged={last.dodged}")
+    cal = b.cal
+    print(f"learned mapping: x = {cal.kx:.3f}*mouse + {cal.cx:.1f}, "
+          f"y = {cal.ky:.3f}*mouse + {cal.cy:.1f}  (true scale {SCALE}, offset {OFFSET} "
+          f"before the capture shift)   aim error at end: {errs[-1] if errs else 0:.2f} radii")
 
-    # Safety audit: for every click, how close was the nearest indigo in that frame?
-    board = vision.find_board(frames[120 - start] if start < 120 else frames[0])
+    # Did clicks land on Propaes, and never near an indigo?
+    on_target = near_bad = 0
     worst = 1e9
-    close = 0
     for fi, x, y in clicks:
         ps = vision.find_propaes(frames[fi], board)
+        good = [p for p in ps if p.kind != "indigo"]
+        if any(math.hypot((x - p.x) / rx, (y - p.y) / (0.68 * rx)) < 1.0 for p in good):
+            on_target += 1
         for p in ps:
             if p.kind == "indigo":
-                d = math.hypot((x - p.x) / (0.10 * board.ax), (y - p.y) / (0.10 * board.ay))
+                d = math.hypot((x - p.x) / rx, (y - p.y) / (0.68 * rx))
                 worst = min(worst, d)
-                if d < 1.0:
-                    close += 1
-    print(f"clicks: {len(clicks)}  ({len(clicks) / max(1, seconds - 2):.1f}/s)  "
-          f"nearest indigo: {worst:.2f} ring radii  clicks within 1 radius of an indigo: {close}")
+                near_bad += d < 1.0
+    n = len(clicks)
+    print(f"clicks: {n} ({n / max(1, seconds - 2):.1f}/s)  on a Propae: {on_target} "
+          f"({100 * on_target / max(1, n):.0f}%)  nearest indigo: {worst:.2f} radii  "
+          f"clicks within 1 radius of an indigo: {near_bad}")
 
 
 if __name__ == "__main__":
