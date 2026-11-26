@@ -27,3 +27,6 @@ venv/
 settings.json
 history.json
 .claude/settings.local.json
+p2
+prof
+*.prof
