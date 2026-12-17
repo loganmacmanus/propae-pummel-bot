@@ -2,7 +2,7 @@
 
 This file is for whoever builds the next arcade bot, whether a person or a fresh Claude session. It covers what the Zuelooong bot does, which parts can be reused, what we learned the hard way, and a starting plan for the other three arcade games.
 
-Repo: https://github.com/loganmacmanus/zuelooong-bot (private) · Release: v1.0.0 (`ZuelongBot.exe`)
+Repo: https://github.com/loganmacmanus/zuelooong-bot · Release: v1.0.0 (`ZuelongBot.exe`)
 
 ---
 
@@ -104,9 +104,8 @@ Each saddle costs 1000 Tix in the shop once it's unlocked. You can also buy Tix 
 - **A one-file PyInstaller exe runs as 2 processes.** Kill both when testing (`Get-Process ZuelongBot | Stop-Process`).
 - **Windows PowerShell 5.1 adds a UTF-8 BOM** with `Out-File -Encoding utf8`. That put an invisible character at the start of the GitHub release notes. Write with `New-Object Text.UTF8Encoding $false`.
 - **Git and the GitHub CLI** are installed by winget at `C:\Program Files\Git\cmd` and `C:\Program Files\GitHub CLI`. Add them to PATH in each new shell.
-- **GitHub sign-in:** the interactive `gh auth login` prompt didn't accept keypresses in the Claude app's terminal panel. What worked was running `gh auth login --web` in the background, reading the one-time code from its output, and approving it at github.com/login/device in Chrome. gh is now signed in as `loganmacmanus`.
+- **GitHub sign-in:** the interactive `gh auth login` prompt didn't accept keypresses in the Claude app's terminal panel. What worked was running `gh auth login --web` in the background, reading the one-time code from its output, and approving it at github.com/login/device in Chrome. After that, gh is signed in.
 - **Privacy rules for the repo:**
-  - Keep it private.
   - Commit with the GitHub no-reply email; this repo uses a local `git config` set to the `…@users.noreply.github.com` address.
   - Never commit recordings: `.gitignore` blocks `*.mkv`/`*.mp4`/images because they show usernames and chat.
   - Never commit `dist/` or `build/`.
@@ -152,7 +151,7 @@ Each saddle costs 1000 Tix in the shop once it's unlocked. You can also buy Tix 
 
 ## 8. Propae Pummel bot (built 2026-11-25)
 
-Repo: https://github.com/loganmacmanus/propae-pummel-bot (private) · Release: v1.5.0 (`PropaeBot.exe`)
+Repo: https://github.com/loganmacmanus/propae-pummel-bot · Release: v1.5.0 (`PropaeBot.exe`)
 
 | Item | State |
 |---|---|
