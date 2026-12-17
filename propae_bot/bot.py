@@ -235,7 +235,7 @@ class Bot(threading.Thread):
                     continue
                 self._emit(status="Waiting for a round",
                            detail="Stand at a Propae Pummel machine and press F to play "
-                                  "(250 Loomicoins). I take over when the board appears.")
+                                  "(250 Loomicoins). The bot takes over when the board appears.")
                 self._sleep(0.25)
                 continue
             self.f_presses = 0
